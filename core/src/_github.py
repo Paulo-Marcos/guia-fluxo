@@ -195,6 +195,7 @@ def gh_pr_update_branch(cwd: Path, number: int) -> tuple[str | None, str | None]
         entry["head"] = after.get("head", entry.get("head"))
         entry["checks"] = after.get("checks", entry.get("checks"))
         entry["mergeState"] = "CLEAN"
+        entry["behind"] = False
         _save_fixture_prs(prs)
         return entry["head"], None
     result = subprocess.run(
@@ -503,6 +504,101 @@ def gh_commit_ci(cwd: Path, sha: str, timeout_seconds: float, poll_seconds: floa
         if reading.verdict in ("pass", "fail") or time.monotonic() > deadline:
             return reading
         time.sleep(poll_seconds)
+
+
+# --- D-216: o que julga a main, a ponta da base e o PR atras dela ---------
+
+
+def _fixture_commit(sha: str) -> dict[str, Any]:
+    """Roteiro do commit da main: o PR cujo squash e `sha`, ou `__commits__[sha]`."""
+    fixture = _fixture() or {}
+    entry = next((pr for pr in _fixture_prs() if pr.get("mergeCommit") == sha), None)
+    return entry if entry is not None else (fixture.get("__commits__") or {}).get(sha, {})
+
+
+def gh_commit_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
+    """Runs de workflow no commit: nome, status, conclusao e o `event` que os disparou."""
+    if _fixture() is not None:
+        entry = _fixture_commit(sha)
+        if entry.get("mainRuns") is not None:
+            return list(entry["mainRuns"])
+        verdict = entry.get("mainCi", "pass")
+        conclusion = {"pass": "success", "fail": "failure"}.get(verdict)
+        status = "completed" if conclusion else "in_progress"
+        return [{"name": "ci da main", "status": status, "conclusion": conclusion, "event": "push"}]
+    result = subprocess.run(
+        ["gh", "run", "list", "--commit", sha, "--json", "name,status,conclusion,event"],
+        cwd=cwd, text=True, encoding="utf-8", capture_output=True,
+    )
+    return _as_array(result.stdout) if result.returncode == 0 else []
+
+
+_STATUS_STATE = {"success": ("completed", "success"), "failure": ("completed", "failure"),
+                 "error": ("completed", "failure"), "pending": ("in_progress", None)}
+
+
+def gh_commit_check_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
+    """Checks (jobs) e status do commit, no formato dos runs: nome, status, conclusao."""
+    if _fixture() is not None:
+        return list(_fixture_commit(sha).get("mainCheckRuns") or [])
+    slug = repo_slug(cwd)
+    if not slug:
+        return []
+    signals: list[dict[str, Any]] = []
+    data, _error = gh_api(f"repos/{slug}/commits/{sha}/check-runs?per_page=100")
+    for run in (data or {}).get("check_runs") or []:
+        signals.append({"name": run.get("name"), "status": run.get("status"), "conclusion": run.get("conclusion")})
+    data, _error = gh_api(f"repos/{slug}/commits/{sha}/status")
+    for status in (data or {}).get("statuses") or []:
+        state, conclusion = _STATUS_STATE.get(status.get("state"), ("in_progress", None))
+        signals.append({"name": status.get("context"), "status": state, "conclusion": conclusion})
+    return signals
+
+
+def gh_required_contexts(cwd: Path, base: str) -> list[str] | None:
+    """Checks obrigatorios da base: protecao de branch + rulesets. None = nao ha ou nao deu para ler."""
+    fixture = _fixture()
+    if fixture is not None:
+        required = fixture.get("__requiredChecks__")
+        return list(required) if required else None
+    slug = repo_slug(cwd)
+    if not slug:
+        return None
+    names: list[str] = []
+    branch, _error = gh_api(f"repos/{slug}/branches/{base}")
+    checks = ((branch or {}).get("protection") or {}).get("required_status_checks") or {}
+    names += list(checks.get("contexts") or []) + [c.get("context") for c in checks.get("checks") or []]
+    rules, _error = gh_api(f"repos/{slug}/rules/branches/{base}")
+    for rule in rules if isinstance(rules, list) else []:
+        if rule.get("type") == "required_status_checks":
+            names += [c.get("context") for c in (rule.get("parameters") or {}).get("required_status_checks") or []]
+    unique = list(dict.fromkeys(name for name in names if name))
+    return unique or None
+
+
+def gh_branch_tip(cwd: Path, base: str) -> str | None:
+    """SHA da ponta da base no remoto (para descongelar quando a main volta ao verde)."""
+    fixture = _fixture()
+    if fixture is not None:
+        return fixture.get("__mainTip__")
+    result = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{base}"], cwd=cwd, text=True,
+                            encoding="utf-8", capture_output=True)
+    tip = result.stdout.split()[0] if result.returncode == 0 and result.stdout.split() else ""
+    return tip or None
+
+
+def gh_pr_behind(cwd: Path, number: int, head: str, base: str) -> bool | None:
+    """O head do PR nao contem a ponta da base? None = nao deu para saber."""
+    if _fixture() is not None:
+        _prs, entry = _fixture_pr(number)
+        return bool(entry.get("behind", False))
+    slug = repo_slug(cwd)
+    if not slug:
+        return None
+    data, _error = gh_api(f"repos/{slug}/compare/{base}...{head}")
+    if not isinstance(data, dict) or "behind_by" not in data:
+        return None
+    return int(data["behind_by"]) > 0
 
 
 def _fixture_closed_path() -> Path:

@@ -146,12 +146,15 @@ def _list(args: argparse.Namespace) -> int:
     ]
     if args.json:
         print(json.dumps({"paused": data["paused"], "pausedReason": data.get("pausedReason"),
-                          "frozenReason": data.get("frozenReason"), "items": rows}, ensure_ascii=False, indent=2))
+                          "frozenReason": data.get("frozenReason"), "frozen": data.get("frozen"),
+                          "items": rows}, ensure_ascii=False, indent=2))
         return 0
     if data["paused"]:
         print(f"Fila PAUSADA: {data.get('pausedReason') or 'sem motivo'}")
     if data.get("frozenReason"):
         print(f"Fila CONGELADA: {data['frozenReason']}")
+        print("  So `--priority hotfix` integra (CI verde no head rebaseado sobre a main); "
+              "a fila descongela sozinha quando a main volta ao verde (D-216).")
     if not rows:
         print("Fila vazia.")
     for position, row in enumerate(rows, start=1):
@@ -185,6 +188,7 @@ def _set_paused(paused: bool, reason: str | None) -> int:
             # D-128: retomar tambem descongela - decisao do dono, depois de a
             # main voltar ao verde.
             data["frozenReason"] = None
+            data["frozen"] = None
         return frozen
 
     frozen = mutate(change)

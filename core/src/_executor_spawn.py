@@ -25,7 +25,7 @@ from typing import Any
 from _autonomy import effective_level
 from _constants import ROOT
 from _lease import executor_status
-from _merge_queue import STATE_CONFLICT, find, load
+from _merge_queue import PRIORITY_HOTFIX, STATE_CONFLICT, find, load
 
 ENGINE = Path(__file__).resolve().parent / "guia.py"
 # Motor que mora dentro do projeto (repo-mae, dogfood, copia manual). Sem
@@ -79,9 +79,12 @@ def spawn_executor(root: Path, log: Path) -> tuple[subprocess.Popen[bytes], Path
 def _why_not(task: dict[str, Any]) -> str | None:
     """Por que a fila nao tem o que integrar deste item agora; None quando tem."""
     data = load()
-    if data.get("paused") or data.get("frozenReason"):
-        return f"fila parada ({data.get('pausedReason') or data.get('frozenReason')}): o dono retoma"
+    if data.get("paused"):
+        return f"fila parada ({data.get('pausedReason')}): o dono retoma"
     item = find(data, task["id"])
+    if data.get("frozenReason") and (item or {}).get("priority") != PRIORITY_HOTFIX:
+        # D-216: congelada pela main, so o hotfix integra; ela descongela sozinha quando a main fica verde.
+        return f"fila congelada ({data['frozenReason']}): so hotfix integra ate a main voltar ao verde"
     if item is None or item.get("state") == STATE_CONFLICT or not item.get("approval"):
         return "o item nao esta na fila aprovado: o executor nao teria o que integrar"
     return None

@@ -39,6 +39,6 @@ Repeat until nothing is left to do:
 - the gate keeps failing for a reason that is not the conflict;
 - the audit of the delta finds `BLOQUEANTE`.
 
-**At the end**, report: what was integrated (and closed by `pilot`), the conflicts you resolved, and what is waiting for the owner - each with the reason and its chat. A frozen queue (red `main`) is reported and left frozen: `queue resume` is the owner's.
+**At the end**, report: what was integrated (and closed by `pilot`), the conflicts you resolved, and what is waiting for the owner - each with the reason and its chat. A frozen queue (red `main`) is reported: only a `--priority hotfix` item integrates while frozen (its CI green on the head rebased onto the red `main`), and the queue thaws by itself when `main` turns green. `queue resume` stays the owner's.
 
 Never `approve`, `finish` or `autonomy` on your own; never lower a ratchet or skip a check to make a conflict pass.

@@ -705,6 +705,7 @@ espera curta e retentativa; grava em temporário e renomeia). O
   "schemaVersion": 1,
   "paused": false,
   "frozenReason": null,                   // ex.: "main vermelha em 17b29a45"
+  "frozen": null,                         // D-216: {by: "main-ci", sha, checks, at}; verde descongela
   "items": [{
     "id": "D-886", "kind": "feature", "pr": 142,
     "branch": "d-886-nota-e-porque", "worktree": "..\\gerador-cortes-d886",
@@ -1048,7 +1049,8 @@ não mostra.
    que tem conteúdo novo, e mesmo esse é auditado só no delta.
 4. **Um PR ruim não trava a fila**: ele é devolvido e o próximo entra.
 5. **`main` vermelha congela a fila** sozinha, antes de empilhar mais coisa em
-   cima.
+   cima - mas só pelos checks que importam (`delivery.queue.freezeOn`, D-216), e
+   o hotfix ainda integra; a `main` verde descongela sozinha.
 6. **Autonomia explícita por demanda**: o Paulo dá `queue` para uma limpeza de
    ícones e `manual` para uma mudança no robô do TikTok, e cada chat sabe até
    onde ir.
@@ -1100,7 +1102,7 @@ roteirizados.
 | Rebase com mudança devolve | patch-id diferente → item `returned` com motivo; fila segue |
 | Conflito devolve | `update-branch` falha → `returned`, próximo item integra |
 | Merge protegido contra push tardio | `--match-head-commit` presente; head mudou → não mergeia |
-| `main` vermelha congela | CI do squash vermelho → `paused` com `frozenReason` |
+| `main` vermelha congela | check que importa (`freezeOn`) vermelho no squash → `frozenReason`; `Dependabot Updates`/agendado vermelho não congela; hotfix integra com CI verde no head rebaseado; main verde descongela (D-216) |
 | Níveis | `manual` não faz `ship`; `pr` não faz `queue add`; `queue` integra sem `approve`; acima do teto recusa |
 | `alwaysHuman` vence o nível | diff em `.github/**` no `pilot` → para na aprovação, com motivo |
 | Fechamento automático | `chore` integrado, `main` verde, sem achados → `Validada` com `finish.mode=auto`; `feature` não fecha |
