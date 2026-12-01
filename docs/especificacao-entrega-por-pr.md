@@ -774,9 +774,14 @@ aberto, ou numa tarefa agendada do Windows chamando `guia queue run --once` a
 cada N minutos. As duas formas usam a mesma lease.
 
 **Nuvem.** A sessão na nuvem não alcança o `.guia/` do PC. Ela abre o PR e
-aplica o rótulo `guia:fila`; o executor, ao iniciar, importa PRs com o rótulo
-para a fila no estado `waiting` sem auditoria. Item sem auditoria não integra:
-o executor pede a auditoria (no chat Integrador, que roda local e tem a skill).
+aplica o rótulo `guia:fila`; o executor, ao iniciar (ou `guia queue import`),
+grava cada PR com o rótulo na sua demanda, como `Em PR` (D-214) — não na fila.
+Daí o PR segue o trilho de qualquer outro, no PC, que tem a skill: auditoria
+no head, `ship` (portão e mensagem de squash; o corpo escrito pela nuvem fica,
+e o ship só acrescenta o bloco dele) e `queue add`. A tabela Pedido → Teste
+vem do corpo do PR quando a demanda não tem uma. Com o CI do PR verde no
+head auditado, o CI é o portão: o `ship` não roda o portão local completo
+(`--rerun-gate` roda); o merge continua exigindo CI verde no head rebaseado.
 
 **Release na fila.** O PR `release-vX.Y.Z` entra como `kind: release`. Depois
 do merge, `release.tagAfterMerge: "ask"` (padrão) avisa "rode o ato 2";

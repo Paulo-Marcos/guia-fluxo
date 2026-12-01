@@ -25,6 +25,12 @@ def _status_of(task_id: str) -> str | None:
     return task.get("status") if task else None
 
 
+def _audit_of(task_id: str) -> dict[str, Any] | None:
+    """D-214: a auditoria fica na demanda - o item importado pelo 0.12.0 nao a tem."""
+    task = find_task(task_id)
+    return task.get("audit") if task else None
+
+
 def _pr_changed_paths(pr: dict[str, Any], config: dict[str, Any]) -> list[str] | None:
     """Arquivos que o PR muda, pelo git (D-134): nunca pela lista declarada."""
     base = (config.get("delivery") or {}).get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
@@ -142,7 +148,7 @@ def _list(args: argparse.Namespace) -> int:
     rows = [
         {"id": item["id"], "pr": item.get("pr"), "priority": item.get("priority"),
          "state": item.get("state"), "waiting": why}
-        for item, why in ordered(data["items"], _status_of)
+        for item, why in ordered(data["items"], _status_of, _audit_of)
     ]
     if args.json:
         print(json.dumps({"paused": data["paused"], "pausedReason": data.get("pausedReason"),
@@ -221,12 +227,15 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _import(_args: argparse.Namespace) -> int:
-    from _cloud_import import import_labeled
+    from _cloud_import import NEXT_STEPS, import_labeled
 
     imported, warnings = import_labeled()
     for warning in warnings:
         print(f"aviso: {warning}")
     print(f"Importados da nuvem: {', '.join(imported) or 'nenhum'}")
+    if imported:
+        # D-214: o PR fica na demanda (Em PR); a fila so recebe o que o queue add confere.
+        print(f"Em PR, fora da fila - {NEXT_STEPS}.")
     return 0
 
 
