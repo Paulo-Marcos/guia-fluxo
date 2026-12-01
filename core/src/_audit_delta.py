@@ -317,4 +317,18 @@ def delta_plan(root: Path, previous: dict[str, Any] | None, target: dict[str, An
     return {**plan, "reason": reason} if reason else {**plan, "mode": MODE_DELTA}
 
 
-__all__ = ["DELTA_FULL_PATHS", "DELTA_MAX_LINES_DEFAULT", "MODE_DELTA", "MODE_FULL", "delta_plan", "verdict_label"]
+# D-215: a mesma regua julga o portao de delta do re-ship (`_gate_delta`).
+measure_delta = _measure
+full_delta_reason = _full_reason
+
+__all__ = [
+    "DELTA_FULL_PATHS",
+    "DELTA_MAX_LINES_DEFAULT",
+    "MODE_DELTA",
+    "MODE_FULL",
+    "Unmeasurable",
+    "delta_plan",
+    "full_delta_reason",
+    "measure_delta",
+    "verdict_label",
+]
