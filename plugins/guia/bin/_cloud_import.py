@@ -48,7 +48,8 @@ IMPORTABLE_STATUSES = frozenset({
 })
 # Fora do trilho de proposito: alguem pausou ou encerrou a demanda com o PR aberto.
 _ODD_STATUSES = frozenset({STATUS_BLOCKED, STATUS_CANCELLED})
-NEXT_STEPS = ("no PC: guia worktree add D-NNN, audit --approve no head (o ship recusa antes dela: o portao executa o codigo), "
+NEXT_STEPS = ("no PC: guia worktree add D-NNN, audit --approve no head (o ship recusa antes dela: o portao executa o codigo; "
+              "o import aceita a auditoria aprovada que o dono comentou no head vivo do PR, D-219), "
               "ship (portao + mensagem de squash, mantem o corpo da nuvem) e queue add; commit novo da nuvem: "
               "git -c core.hooksPath=NUL fetch origin e git -c core.hooksPath=NUL reset --hard origin/<branch> "
               "(sem o -c, pull/merge/reset rodam hook do PR antes da auditoria)")
