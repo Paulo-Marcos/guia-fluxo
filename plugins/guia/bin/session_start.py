@@ -23,7 +23,7 @@ def main() -> int:
         from _cleanup import scan, session_line
 
         line = session_line(scan(quick=True))
-    except Exception:  # noqa: BLE001 - nunca quebra a sessao
+    except (Exception, SystemExit):  # noqa: BLE001 - nunca quebra a sessao (SystemExit: estado preso, D-225)
         return 0
     if line:
         print(line)
