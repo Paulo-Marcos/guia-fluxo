@@ -356,7 +356,8 @@ def _thaw(sha: str, detail: str) -> None:
         data["frozen"] = None
         return True
 
-    if mutate(thaw):
+    # D-225: le antes - integracao verde sem congelamento nao grava a fila a toa.
+    if (load().get("frozen") or {}).get("by") == FROZEN_BY_MAIN_CI and mutate(thaw):
         print(f"  FILA DESCONGELADA: main verde em {sha[:12]} ({detail}).")
 
 

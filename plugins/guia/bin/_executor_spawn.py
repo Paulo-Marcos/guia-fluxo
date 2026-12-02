@@ -66,7 +66,9 @@ def spawn_executor(root: Path, log: Path) -> tuple[subprocess.Popen[bytes], Path
     log_path = root / log
     log_path.parent.mkdir(parents=True, exist_ok=True)
     engine = engine_for(root)
-    env = {**os.environ, "GUIA_PROJECT_ROOT": str(root), "PYTHONIOENCODING": "utf-8"}
+    # D-225: sem buffer, a linha esta no log quando acontece - nao so no fim do
+    # processo, depois de o lease ja ter saido.
+    env = {**os.environ, "GUIA_PROJECT_ROOT": str(root), "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
     with open(log_path, "ab") as out:
         process = subprocess.Popen(
             [sys.executable, str(engine), "queue", "run"],
