@@ -1,9 +1,9 @@
-"""D-214, achados da auditoria do PR #108: o "CI como portao" e o PR da nuvem depois do ship.
+"""D-214, achados da auditoria do PR #108: o ship de PR da nuvem e o PR depois do ship.
+
+(O "CI como portao" saiu da D-214 e e a D-218; o nome do arquivo ficou.)
 
 - O ship de PR da nuvem so roda com a auditoria aprovada no HEAD: o portao
   executa o codigo do PR (auditoria de head antigo tambem nao vale).
-- "CI verde" e prova de que algo rodou no SHA exato: nenhum check, so pulados
-  ou o PR no GitHub noutro head caem no portao local.
 - Commit novo da nuvem depois do ship: a auditoria segue o head, o condutor
   pede outro ship e o `queue add` recusa a mensagem de squash velha.
 """
@@ -16,9 +16,6 @@ import unittest
 
 from cloud_pr_sandbox import CLOUD_BODY, GREEN, CloudPrSandbox, git
 from conftest_paths import ensure_core_importable
-
-SKIPPED = [{"name": "pytest", "status": "completed", "conclusion": "skipped"}]
-
 
 @unittest.skipUnless(shutil.which("git"), "git nao disponivel")
 class CloudShipNeedsTheAuditedHeadTests(CloudPrSandbox, unittest.TestCase):
@@ -40,37 +37,6 @@ class CloudShipNeedsTheAuditedHeadTests(CloudPrSandbox, unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("a auditoria aprovada e do head", result.stdout + result.stderr)
         self.assertFalse(self.gate_ran())
-
-
-@unittest.skipUnless(shutil.which("git"), "git nao disponivel")
-class CiProofTests(CloudPrSandbox, unittest.TestCase):
-    def _ship_falls_back(self, why: str) -> None:
-        out = self.ok("ship", "D-001", "--no-changelog", "x", cwd=self.worktree)
-        self.assertIn(why, out.stderr)
-        self.assertTrue(self.gate_ran(), "sem prova do CI, o portao local roda")
-        self.assertNotIn("CI do PR verde", self.pr_body())
-
-    def test_pr_on_github_at_another_head_runs_the_local_gate(self) -> None:
-        self.imported_and_audited()
-        self.set_pr_head("e" * 40)
-        self._ship_falls_back("o PR no GitHub esta em eeeeeeeeeeee")
-
-    def test_no_checks_is_not_green_even_with_nochecks_merge(self) -> None:
-        self.process["delivery"]["queue"] = {"noChecks": "merge"}
-        self.write_process()
-        self.label(CLOUD_BODY, self.cloud_head, {})
-        self.imported_and_audited()
-        self._ship_falls_back("nenhum check rodou neste commit")
-
-    def test_only_skipped_checks_prove_nothing(self) -> None:
-        self.label(CLOUD_BODY, self.cloud_head, {self.cloud_head: SKIPPED})
-        self.imported_and_audited()
-        self._ship_falls_back("nenhum check passou")
-
-    def test_checks_of_another_sha_do_not_count(self) -> None:
-        self.label(CLOUD_BODY, self.cloud_head, {"d" * 40: GREEN})
-        self.imported_and_audited()
-        self._ship_falls_back("nenhum check rodou neste commit")
 
 
 @unittest.skipUnless(shutil.which("git"), "git nao disponivel")
@@ -102,21 +68,6 @@ class PureRulesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         ensure_core_importable()
-
-    def test_ci_verdict(self) -> None:
-        from _external_pr import ci_verdict
-
-        def run(conclusion: str | None, status: str = "completed") -> dict:
-            return {"name": f"j-{conclusion}", "status": status, "conclusion": conclusion}
-
-        self.assertEqual(ci_verdict([])[0], False)
-        self.assertEqual(ci_verdict([run("success"), run(None, "in_progress")])[0], False)
-        self.assertEqual(ci_verdict([run("success"), run("failure")])[0], False)
-        self.assertEqual(ci_verdict([run("success"), run("cancelled")])[0], False, "cancelado nao prova")
-        self.assertEqual(ci_verdict([run("skipped"), run("neutral")])[0], False)
-        proved, detail = ci_verdict([run("success"), run("skipped")])
-        self.assertTrue(proved)
-        self.assertIn("1 pulado", detail)
 
     def test_unaudited_head_and_stale_message(self) -> None:
         from _external_pr import stale_message, unaudited_head

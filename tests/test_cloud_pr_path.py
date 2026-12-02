@@ -101,16 +101,12 @@ class CloudPrPathTests(unittest.TestCase):
             {"number": 7, "title": "feito na nuvem", "headRefName": "d-001-feito-na-nuvem",
              "headRefOid": self.cloud_head, "url": url, "body": body},
             {"number": 8, "title": "sem demanda", "headRefName": "feature-solta", "headRefOid": "f" * 40},
-        ], self._runs_key(): {"check_runs": [{"name": "pytest", "status": "completed", "conclusion": "success"}]},
-        }), encoding="utf-8")
+        ]}), encoding="utf-8")
         self._prs_file().write_text(json.dumps([
             {"number": 7, "url": url, "headRef": "d-001-feito-na-nuvem", "head": self.cloud_head, "body": body,
              "title": "feito na nuvem", "state": "OPEN", "mergeState": "CLEAN", "checks": "pass",
              "patchIds": {self.cloud_head: "p"}},
         ]), encoding="utf-8")
-
-    def _runs_key(self) -> str:
-        return f"repos/{{owner}}/{{repo}}/commits/{self.cloud_head}/check-runs?per_page=100"
 
     def _prs_file(self) -> Path:
         return Path(str(self.fixture) + ".prs.json")
@@ -173,10 +169,10 @@ class CloudPrPathTests(unittest.TestCase):
         self._ok("ship", "D-001", "--no-changelog", "mudanca da nuvem", cwd=self.worktree)
         body = self._pr_body()
         self.assertTrue(body.startswith(CLOUD_BODY.rstrip()), "o corpo da nuvem fica inteiro, no comeco")
-        for piece in ("<!-- guia:ship -->", f"CI do PR verde no head auditado {self.cloud_head[:12]}",
+        for piece in ("<!-- guia:ship -->", "Portão: `git --version` - portao ja passou neste tree",
                       "Mensagem de squash", "feat(D-001): Feito na nuvem", "Sem fragmento de CHANGELOG: mudanca da nuvem"):
             self.assertIn(piece, body)
-        self.assertFalse(self._gate_ran(), "CI verde no head auditado: o CI e o portao, o local nao roda")
+        self.assertTrue(self._gate_ran(), "o ship de PR da nuvem roda o portao local (o CI como portao e a D-218)")
         self.assertNotIn("### Pedido → Teste", body, "o corpo ja tem a tabela: o bloco nao a repete")
         self.assertTrue((self.main / ".guia" / "queue" / "D-001.msg").is_file())
         task = self._task()
@@ -196,29 +192,6 @@ class CloudPrPathTests(unittest.TestCase):
 
     def _gate_ran(self) -> bool:
         return (self.main / ".guia" / "gate-passed.json").exists()
-
-    def _set_checks(self, conclusion: str) -> None:
-        data = json.loads(self.fixture.read_text(encoding="utf-8"))
-        data[self._runs_key()]["check_runs"][0]["conclusion"] = conclusion
-        self.fixture.write_text(json.dumps(data), encoding="utf-8")
-
-    def test_red_or_pending_ci_falls_back_to_the_local_gate(self) -> None:
-        self._ok("queue", "import")
-        self._ok("worktree", "add", "D-001")
-        self._audit()
-        self._set_checks("failure")
-        out = self._ok("ship", "D-001", "--no-changelog", "x", cwd=self.worktree)
-        self.assertIn("o CI nao provou o commit", out.stderr)
-        self.assertTrue(self._gate_ran(), "sem CI verde, o portao local roda")
-        self.assertIn("Portão: `git --version` - portao ja passou neste tree", self._pr_body())
-
-    def test_rerun_gate_runs_the_local_gate_even_with_green_ci(self) -> None:
-        self._ok("queue", "import")
-        self._ok("worktree", "add", "D-001")
-        self._audit()
-        self._ok("ship", "D-001", "--no-changelog", "x", "--rerun-gate", cwd=self.worktree)
-        self.assertTrue(self._gate_ran())
-        self.assertNotIn("CI do PR verde", self._pr_body())
 
     def test_unaudited_head_never_takes_the_ci_as_gate(self) -> None:
         self._ok("queue", "import")
