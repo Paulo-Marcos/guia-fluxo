@@ -11,6 +11,10 @@ contexto pelo ambiente; o projeto le e escolhe o que rodar:
   (`.guia/gate-passed.json`); vazio quando nao ha.
 - `GUIA_GATE_REASON`: por que o modo e `full` (texto livre, so para o log).
 
+O portao do projeto decide SO por `GUIA_GATE_MODE`: a base vem preenchida
+tambem no `full` (quando ha passagem anterior), e modo ausente ou desconhecido
+vale `full` - quem roda o portao sem o Guia (CI, terminal) roda completo.
+
 `delta` so quando TUDO vale: a demanda ja foi enviada (o primeiro ship e
 sempre completo), existe passagem completa dela que e ancestral do HEAD, a
 base do PR nao mudou desde essa passagem, e o delta e pequeno pela mesma regua

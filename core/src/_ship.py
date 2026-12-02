@@ -82,11 +82,12 @@ def _check_gate(root: Path, config: dict[str, Any], task: dict[str, Any], base: 
     if not commands:
         print("Guia Fluxo: sem delivery.gate.full - portao NAO conferido pelo ship.", file=sys.stderr)
         return
-    entry = None if getattr(args, "rerun_gate", False) else passed_entry(root, commands)
+    force_full = bool(getattr(args, "full_gate", False))
+    entry = None if getattr(args, "rerun_gate", False) else passed_entry(root, commands, full_only=force_full)
     if entry:
         print(f"Guia Fluxo: {describe_pass(entry)} - nao roda de novo (--rerun-gate forca).", file=sys.stderr)
         return
-    plan = gate_plan(root, config, task, base, bool(getattr(args, "full_gate", False)))
+    plan = gate_plan(root, config, task, base, force_full)
     print(f"Guia Fluxo: {describe_plan(plan)}.", file=sys.stderr)
     failure = run_gate(root, plan["commands"], gate_env(plan))
     if failure:

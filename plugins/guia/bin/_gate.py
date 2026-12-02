@@ -68,13 +68,18 @@ def _key(root: Path, commands: list[str]) -> tuple[str, str] | None:
     return tree, _fingerprint(commands)
 
 
-def passed_entry(root: Path, commands: list[str]) -> dict[str, Any] | None:
-    """O registro de quando este tree passou por estes comandos, se passou."""
+def passed_entry(root: Path, commands: list[str], full_only: bool = False) -> dict[str, Any] | None:
+    """O registro de quando este tree passou por estes comandos, se passou.
+
+    `full_only` (D-215): so vale a passagem COMPLETA - `guia gate` e
+    `ship --full-gate` prometem o portao completo e nao aceitam um delta.
+    """
     key = _key(root, commands)
     if not key:
         return None
     entries = read_json(GATE_FILE, {}).get("passed") or []
-    return next((e for e in entries if (e.get("tree"), e.get("gate")) == key), None)
+    return next((e for e in entries if (e.get("tree"), e.get("gate")) == key
+                 and (not full_only or e.get("mode", MODE_FULL) == MODE_FULL)), None)
 
 
 def describe_pass(entry: dict[str, Any]) -> str:

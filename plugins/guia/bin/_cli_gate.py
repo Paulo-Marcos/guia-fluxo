@@ -26,7 +26,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         print("Guia Fluxo: sem delivery.gate.full - nada a rodar.", file=sys.stderr)
         return 0
     root = work_root(Path.cwd())
-    entry = None if args.rerun else passed_entry(root, commands)
+    entry = None if args.rerun else passed_entry(root, commands, full_only=True)
     if entry:
         print(f"{describe_pass(entry)}; --rerun roda de novo.")
         return 0
