@@ -31,7 +31,7 @@ brigam entre si.
 | 9 | Entrar na fila | agente | `/guia:queue add` | exige auditoria no head atual; no nivel `queue`, entra aprovado - salvo o que sempre para no dono |
 | 10 | Ok de merge | **voce** | `/guia:approve D-NNN` | abaixo do nivel `queue`, ou quando o `alwaysHuman` segura (workflow, migration, trava desbloqueada) |
 | 11 | Integrar | **voce** roda o executor (no `pilot`, o `queue add` o liga - ADR-0024) | `guia queue run` (na arvore principal) | um PR por vez: atualiza a branch, carrega a auditoria se nada mudou, espera o CI, squash |
-| 12 | Depois do merge | executor | - | apaga o worktree, atualiza a principal, confere o CI **da main** - vermelho congela a fila |
+| 12 | Depois do merge | executor | - | apaga o worktree, atualiza a principal, confere o CI **da main** - check que importa (`freezeOn`) vermelho congela a fila; congelada, so hotfix integra e o verde descongela |
 | 13 | Validar e fechar | **voce** | `/guia:finish D-NNN` | so quem usou de verdade diz que esta bom (no nivel `pilot`, fecha sozinho quando prova que e seguro) |
 | 14 | Release | **voce** autoriza | script de release / `guia changelog compile` | junta os fragmentos, fecha a versao, tag no commit da main com CI verde |
 

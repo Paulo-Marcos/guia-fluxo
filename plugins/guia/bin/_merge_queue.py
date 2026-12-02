@@ -31,7 +31,8 @@ _TERMINAL = frozenset({"Validada", "Finalizada", "Resolvida", "Cancelada", "Inte
 
 
 def _empty() -> dict[str, Any]:
-    return {"schemaVersion": 1, "paused": False, "pausedReason": None, "frozenReason": None, "items": []}
+    return {"schemaVersion": 1, "paused": False, "pausedReason": None, "frozenReason": None, "frozen": None,
+            "items": []}
 
 
 RETRY_SECONDS = 0.02

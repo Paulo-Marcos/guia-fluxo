@@ -11,6 +11,11 @@ vez. Um executor por repositorio (lease com batimento). Por item elegivel:
 
 Devolver tira o item da fila, volta a demanda a `Em desenvolvimento` com o
 motivo, e o executor segue: um PR problematico nao segura a fila.
+
+D-216: a main vermelha so congela pelos checks de `delivery.queue.freezeOn`
+(`_main_ci`). Congelada, a fila ainda integra o item `hotfix` - com o CI
+verde no head rebaseado sobre a main vermelha - e descongela sozinha quando
+a main volta ao verde. `queue pause`/`resume` seguem do dono.
 """
 
 from __future__ import annotations
@@ -38,7 +43,8 @@ from _git_ops import git_output
 from _github import (
     CASE_REQUIRED,
     checks_policy,
-    gh_commit_ci,
+    gh_branch_tip,
+    gh_pr_behind,
     gh_pr_checks,
     gh_pr_comment,
     gh_pr_merge,
@@ -49,7 +55,8 @@ from _github import (
 )
 from _lease import LEASE_FILE, LEASE_STALE_MINUTES_DEFAULT
 from _lease import read_lease as _read_lease
-from _merge_queue import STATE_CONFLICT, find, load, mutate, ordered
+from _main_ci import commit_ci, freeze_scope
+from _merge_queue import PRIORITY_HOTFIX, STATE_CONFLICT, find, load, mutate, ordered
 from _tasks import chat_hint, find_task, save_task
 from _worktree import remove_worktree
 
@@ -159,7 +166,7 @@ POLL_SECONDS = 20.0
 
 
 def integrate(item: dict[str, Any], base: str, ci_timeout_seconds: float,
-              queue_cfg: dict[str, Any] | None = None) -> str:
+              queue_cfg: dict[str, Any] | None = None, frozen: bool = False) -> str:
     """Leva um item ate o merge; devolve 'merged' ou 'waiting'. Levanta Returned.
 
     Checks verdes nao bastam: um status exigido que ainda nem existe (ex.: o
@@ -170,11 +177,17 @@ def integrate(item: dict[str, Any], base: str, ci_timeout_seconds: float,
     D-201: o leitor de checks diz tambem **qual caso** encontrou (obrigatorios,
     sem politica, nenhum check, erro do `gh`) - e e isso que vai para o log,
     em vez de um `pending` mudo que escondia um repositorio sem protecao.
+
+    D-216: com a fila congelada (`frozen`, so hotfix chega aqui), o head tem de
+    conter a ponta da main vermelha: atras dela, a branch e rebaseada mesmo
+    que a protecao nao exija branch atualizada - o CI que libera e o do head
+    rebaseado, a prova de que o hotfix conserta a combinacao.
     """
     policy, no_checks = checks_policy(queue_cfg)
     deadline = time.monotonic() + ci_timeout_seconds
     updated = False
     noted = False
+    on_tip = False  # D-216: hotfix na fila congelada ja conferido contra a ponta da main
     while True:
         heartbeat()
         state = gh_pr_state(ROOT, item["pr"])
@@ -193,6 +206,20 @@ def integrate(item: dict[str, Any], base: str, ci_timeout_seconds: float,
             _log(item["id"], f"branch atualizada: {head[:12]} -> {new_head[:12]}")
             updated = True
             continue
+        if frozen and not on_tip:
+            behind = gh_pr_behind(ROOT, item["pr"], head, base)
+            if behind is None:
+                _log(item["id"], "fila congelada: nao deu para conferir se o hotfix contem a ponta da main "
+                                 "(compare do GitHub falhou); fica esperando")
+                return "waiting"
+            on_tip = True
+            if behind:
+                new_head, error = gh_pr_update_branch(ROOT, item["pr"])
+                if error:
+                    raise Conflict(f"conflito ao rebasear o hotfix na main vermelha: {error}")
+                _log(item["id"], f"hotfix rebaseado na main vermelha: {head[:12]} -> {new_head[:12]}")
+                updated = True
+                continue
         remaining = max(deadline - time.monotonic(), 0.0)
         checks = gh_pr_checks(ROOT, item["pr"], remaining, policy=policy, no_checks=no_checks)
         if checks.verdict == "fail":
@@ -307,30 +334,79 @@ def _update_main_tree() -> None:
     print("  arvore principal atualizada (pull --ff-only).")
 
 
-def _watch_main_ci(item: dict[str, Any], ci_timeout_seconds: float) -> tuple[str | None, str | None]:
+FROZEN_BY_MAIN_CI = "main-ci"
+
+
+def _freeze(sha: str, reason: str, failing: list[str]) -> None:
+    def freeze(data: dict[str, Any]) -> None:
+        data["frozenReason"] = reason
+        data["frozen"] = {"by": FROZEN_BY_MAIN_CI, "sha": sha, "checks": failing, "at": now_iso()}
+
+    mutate(freeze)
+    print(f"  FILA CONGELADA: {reason}. Integra so `--priority hotfix` (CI verde no head rebaseado); "
+          "descongela sozinha quando a main ficar verde, ou o dono roda `guia queue resume`.")
+
+
+def _thaw(sha: str, detail: str) -> None:
+    """Descongela o que a main vermelha congelou; pausa do dono nao e tocada."""
+    def thaw(data: dict[str, Any]) -> bool:
+        if (data.get("frozen") or {}).get("by") != FROZEN_BY_MAIN_CI:
+            return False
+        data["frozenReason"] = None
+        data["frozen"] = None
+        return True
+
+    if mutate(thaw):
+        print(f"  FILA DESCONGELADA: main verde em {sha[:12]} ({detail}).")
+
+
+def _thaw_hint(data: dict[str, Any]) -> str:
+    """Congelamento da D-216 sai sozinho; o anterior a ela (sem `frozen`) so com o dono."""
+    if (data.get("frozen") or {}).get("by") == FROZEN_BY_MAIN_CI:
+        return "descongela sozinha quando a main ficar verde"
+    return "congelamento anterior a D-216: so sai com `guia queue resume` do dono"
+
+
+def _thaw_if_main_green(config: dict[str, Any], data: dict[str, Any]) -> bool:
+    """Congelada pela main: a ponta da base voltou ao verde (fix direto, run refeito)? Descongela."""
+    if (data.get("frozen") or {}).get("by") != FROZEN_BY_MAIN_CI:
+        return False
+    delivery = config.get("delivery") or {}
+    base = delivery.get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
+    tip = gh_branch_tip(ROOT, base)
+    if not tip:
+        return False
+    ci = commit_ci(ROOT, tip, 0, delivery.get("queue") or {}, base)
+    if ci.verdict != "pass":
+        return False
+    _thaw(tip, ci.detail)
+    return True
+
+
+def _watch_main_ci(item: dict[str, Any], ci_timeout_seconds: float,
+                   config: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
     """O CI do PR prova o PR; o da main prova a combinacao. Vermelho congela.
 
-    Devolve (sha do squash, veredito) para a R7 (D-135).
+    D-216: so os checks de `delivery.queue.freezeOn` (`_main_ci`); verde
+    descongela a fila que a main vermelha tinha congelado (o hotfix que
+    consertou). Devolve (sha do squash, veredito) para a R7 (D-135).
     """
     sha = gh_pr_merge_commit(ROOT, item["pr"])
     if not sha:
         print(f"  {item['id']}: commit do squash nao encontrado; CI da main nao acompanhado.")
         return None, None
-    ci = gh_commit_ci(ROOT, sha, ci_timeout_seconds)
+    delivery = (config or {}).get("delivery") or {}
+    base = delivery.get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
+    ci = commit_ci(ROOT, sha, ci_timeout_seconds, delivery.get("queue") or {}, base)
     if ci.verdict == "fail":
-        reason = f"main vermelha em {sha[:12]} depois do PR #{item['pr']} ({', '.join(ci.failing)})"
-
-        def freeze(data: dict[str, Any]) -> None:
-            data["frozenReason"] = reason
-
-        mutate(freeze)
-        print(f"  FILA CONGELADA: {reason}. Corrija a main e rode `guia queue resume`.")
+        _freeze(sha, f"main vermelha em {sha[:12]} depois do PR #{item['pr']} ({', '.join(ci.failing)})", ci.failing)
     elif ci.verdict == "pending":
         # D-201: ausencia de prova nao e prova de falha - a fila segue e o
         # motivo real (run cancelado, run rodando) vai no texto.
         print(f"  {item['id']}: CI da main em {sha[:12]} sem veredito ({ci.detail}); acompanhe.")
     else:
-        print(f"  {item['id']}: CI da main verde em {sha[:12]}.")
+        print(f"  {item['id']}: CI da main verde em {sha[:12]} ({ci.detail}).")
+        _thaw(sha, ci.detail)
     return sha, ci.verdict
 
 
@@ -360,9 +436,12 @@ def _auto_finish(item: dict[str, Any], config: dict[str, Any], sha: str | None, 
 def _sweep_integrated(config: dict[str, Any]) -> None:
     """D-200: no solo, fecha a `Integrada` que ficou para tras (sem esperar o CI)."""
 
+    delivery = config.get("delivery") or {}
+    base = delivery.get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
+
     def main_ci_of(number: int) -> tuple[str | None, str | None]:
         sha = gh_pr_merge_commit(ROOT, number)
-        return sha, (gh_commit_ci(ROOT, sha, 0).verdict if sha else None)
+        return sha, (commit_ci(ROOT, sha, 0, delivery.get("queue") or {}, base).verdict if sha else None)
 
     # Etapa acessoria: falha do gh aqui nao pode parar a integracao da fila.
     try:
@@ -384,7 +463,7 @@ def _after_merge(item: dict[str, Any], ci_timeout_seconds: float, config: dict[s
     _cleanup_worktree(item["id"])
     _delete_local_branch(item, (config.get("delivery") or {}).get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT)
     _update_main_tree()
-    sha, verdict = _watch_main_ci(item, ci_timeout_seconds)
+    sha, verdict = _watch_main_ci(item, ci_timeout_seconds, config)
     _auto_finish(item, config, sha, verdict)
     _chat_rename(item)
 
@@ -425,8 +504,11 @@ PASS_EMPTY, PASS_STOPPED, PASS_ONCE = "empty", "stopped", "once"
 
 
 def _eligible(data: dict[str, Any], tried: set[str]) -> list[dict[str, Any]]:
+    """Elegiveis na ordem; com a fila congelada pela main (D-216), so os hotfix."""
     status_of = lambda task_id: (find_task(task_id) or {}).get("status")  # noqa: E731
-    return [item for item, why in ordered(data["items"], status_of) if why is None and item["id"] not in tried]
+    hotfix_only = bool(data.get("frozenReason"))
+    return [item for item, why in ordered(data["items"], status_of)
+            if why is None and item["id"] not in tried and (not hotfix_only or item.get("priority") == PRIORITY_HOTFIX)]
 
 
 def _pass(config: dict[str, Any], tried: set[str], once: bool) -> tuple[int, str]:
@@ -438,10 +520,17 @@ def _pass(config: dict[str, Any], tried: set[str], once: bool) -> tuple[int, str
     merged = 0
     while True:
         data = load()
-        if data["paused"] or data.get("frozenReason"):
-            print(f"Fila parada: {data.get('pausedReason') or data.get('frozenReason')}")
+        if data["paused"]:
+            print(f"Fila parada: {data.get('pausedReason')}")
             return merged, PASS_STOPPED
+        if data.get("frozenReason") and _thaw_if_main_green(config, data):
+            data = load()
+        frozen = bool(data.get("frozenReason"))
         eligible = _eligible(data, tried)
+        if frozen and not eligible:
+            print(f"Fila congelada: {data['frozenReason']}. Integra so hotfix (CI verde no head rebaseado); "
+                  + _thaw_hint(data) + ".")
+            return merged, PASS_STOPPED
         if not eligible:
             if not data["items"]:
                 _dependabot_on_idle(config)
@@ -451,7 +540,7 @@ def _pass(config: dict[str, Any], tried: set[str], once: bool) -> tuple[int, str
         print(f"Integrando {item['id']} (PR #{item['pr']})...")
         heartbeat()
         try:
-            outcome = integrate(item, base, ci_timeout, queue_cfg)
+            outcome = integrate(item, base, ci_timeout, queue_cfg, frozen=frozen)
         except Conflict as reason:
             if queue_cfg.get("conflicts", CONFLICTS_RETURN) == CONFLICTS_MANAGER:
                 _hold_conflict(item, str(reason))
@@ -479,7 +568,7 @@ def _handed_over(tried: set[str], stale_minutes: float) -> bool:
     e pegar o lease de novo: se outro executor ja o pegou, ele integra.
     """
     data = load()
-    if data["paused"] or data.get("frozenReason") or not _eligible(data, tried):
+    if data["paused"] or not _eligible(data, tried):
         return False
     try:
         acquire_lease(stale_minutes)
@@ -492,6 +581,9 @@ def _handed_over(tried: set[str], stale_minutes: float) -> bool:
 def run(config: dict[str, Any], once: bool = False) -> int:
     """Passa pela fila ate esvaziar; devolve quantos itens foram integrados."""
     queue_cfg = (config.get("delivery") or {}).get("queue") or {}
+    # D-216: `freezeOn` mal escrito recusa ANTES de qualquer merge - validado so no
+    # CI da main (depois do merge), ele deixava integrar sem acompanhar a combinacao.
+    freeze_scope(queue_cfg)
     stale = float(queue_cfg.get("leaseStaleMinutes") or LEASE_STALE_MINUTES_DEFAULT)
     acquire_lease(stale)
     _import_cloud_prs()
