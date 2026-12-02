@@ -101,12 +101,16 @@ class CloudPrPathTests(unittest.TestCase):
             {"number": 7, "title": "feito na nuvem", "headRefName": "d-001-feito-na-nuvem",
              "headRefOid": self.cloud_head, "url": url, "body": body},
             {"number": 8, "title": "sem demanda", "headRefName": "feature-solta", "headRefOid": "f" * 40},
-        ]}), encoding="utf-8")
+        ], self._runs_key(): {"check_runs": [{"name": "pytest", "status": "completed", "conclusion": "success"}]},
+        }), encoding="utf-8")
         self._prs_file().write_text(json.dumps([
             {"number": 7, "url": url, "headRef": "d-001-feito-na-nuvem", "head": self.cloud_head, "body": body,
              "title": "feito na nuvem", "state": "OPEN", "mergeState": "CLEAN", "checks": "pass",
              "patchIds": {self.cloud_head: "p"}},
         ]), encoding="utf-8")
+
+    def _runs_key(self) -> str:
+        return f"repos/{{owner}}/{{repo}}/commits/{self.cloud_head}/check-runs?per_page=100"
 
     def _prs_file(self) -> Path:
         return Path(str(self.fixture) + ".prs.json")
@@ -193,18 +197,18 @@ class CloudPrPathTests(unittest.TestCase):
     def _gate_ran(self) -> bool:
         return (self.main / ".guia" / "gate-passed.json").exists()
 
-    def _set_checks(self, verdict: str) -> None:
-        prs = json.loads(self._prs_file().read_text(encoding="utf-8"))
-        prs[0]["checks"] = verdict
-        self._prs_file().write_text(json.dumps(prs), encoding="utf-8")
+    def _set_checks(self, conclusion: str) -> None:
+        data = json.loads(self.fixture.read_text(encoding="utf-8"))
+        data[self._runs_key()]["check_runs"][0]["conclusion"] = conclusion
+        self.fixture.write_text(json.dumps(data), encoding="utf-8")
 
     def test_red_or_pending_ci_falls_back_to_the_local_gate(self) -> None:
         self._ok("queue", "import")
         self._ok("worktree", "add", "D-001")
         self._audit()
-        self._set_checks("fail")
+        self._set_checks("failure")
         out = self._ok("ship", "D-001", "--no-changelog", "x", cwd=self.worktree)
-        self.assertIn("CI do PR nao esta verde", out.stderr)
+        self.assertIn("o CI nao provou o commit", out.stderr)
         self.assertTrue(self._gate_ran(), "sem CI verde, o portao local roda")
         self.assertIn("Portão: `git --version` - portao ja passou neste tree", self._pr_body())
 
@@ -219,14 +223,16 @@ class CloudPrPathTests(unittest.TestCase):
     def test_unaudited_head_never_takes_the_ci_as_gate(self) -> None:
         self._ok("queue", "import")
         self._ok("worktree", "add", "D-001")
-        out = self._ok("ship", "D-001", "--no-changelog", "x", cwd=self.worktree)
-        self.assertIn("nao e o auditado", out.stderr)
-        self.assertTrue(self._gate_ran())
+        result = self._run(self.worktree, "ship", "D-001", "--no-changelog", "x")
+        self.assertNotEqual(result.returncode, 0, "sem auditoria no head, o ship recusa: o portao executaria o PR")
+        self.assertIn("audite o head antes do ship", result.stdout + result.stderr)
+        self.assertFalse(self._gate_ran())
 
     def test_ship_without_a_table_anywhere_refuses_and_says_where_it_looked(self) -> None:
         self._label("Corpo sem tabela.\n")
         self._ok("queue", "import")
         self._ok("worktree", "add", "D-001")
+        self._audit()
         result = self._run(self.worktree, "ship", "D-001", "--no-changelog", "x")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("nem no corpo do PR da nuvem", result.stdout + result.stderr)
@@ -237,6 +243,7 @@ class CloudPrPathTests(unittest.TestCase):
         self._ok("queue", "import")
         self._ok("ready", "D-001", "--request-test", "mostrar a nota :: tests/test_nota.py")
         self._ok("worktree", "add", "D-001")
+        self._audit()
         self._ok("ship", "D-001", "--no-changelog", "x", cwd=self.worktree)
         body = self._pr_body()
         self.assertTrue(body.startswith("Corpo sem tabela."))
