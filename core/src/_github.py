@@ -649,26 +649,20 @@ def gh_pr_body(cwd: Path, number: int) -> str:
 
 
 def check_runs_endpoint(sha: str) -> str:
-    """`gh api` resolve `{owner}/{repo}` pelo remoto do `cwd`; o fixture usa a mesma chave."""
+    """Chave do fixture com as check runs de um SHA (D-214), no formato do `gh api`."""
     return f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100"
 
 
-def gh_commit_check_runs(cwd: Path, sha: str) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """(check runs do commit `sha`, erro) - preso ao SHA, nao ao PR (D-214: CI como portao)."""
-    endpoint = check_runs_endpoint(sha)
-    fixture = _fixture()
-    if fixture is not None:
-        data = fixture.get(endpoint)
-        return (list(data.get("check_runs") or []), None) if data is not None else ([], None)
-    if shutil.which("gh") is None:
-        return None, "gh ausente"
-    result = subprocess.run(["gh", "api", endpoint], cwd=cwd, text=True, encoding="utf-8", capture_output=True)
-    if result.returncode != 0:
-        return None, ((result.stderr or result.stdout).strip().splitlines() or ["erro"])[0]
-    try:
-        return list(json.loads(result.stdout).get("check_runs") or []), None
-    except ValueError:
-        return None, "resposta nao e JSON"
+def gh_head_check_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
+    """Checks e status do commit `sha` - preso ao SHA, nao ao PR (D-214: CI como portao).
+
+    No uso real e o `gh_commit_check_runs` (D-216: paginado, com os status de
+    commit); falha de leitura vira lista vazia, e lista vazia nao prova nada.
+    """
+    if _fixture() is not None:
+        data = _fixture().get(check_runs_endpoint(sha))
+        return list((data or {}).get("check_runs") or [])
+    return gh_commit_check_runs(cwd, sha)
 
 
 def gh_pr_close(cwd: Path, number: int, comment: str) -> None:
@@ -716,7 +710,7 @@ __all__ = [
     "gh_labeled_prs",
     "gh_pr_body",
     "check_runs_endpoint",
-    "gh_commit_check_runs",
+    "gh_head_check_runs",
     "gh_pr_checks",
     "gh_pr_close",
     "gh_pr_comment",

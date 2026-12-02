@@ -26,7 +26,7 @@ from typing import Any
 
 from _constants import DELIVERY_BASE_BRANCH_DEFAULT, STATUS_IN_QUEUE
 from _git_ops import git_output
-from _github import gh_commit_check_runs, gh_pr_state
+from _github import gh_head_check_runs, gh_pr_state
 from _merge_queue import find, load
 
 PR_SOURCE_CLOUD = "cloud"
@@ -172,6 +172,17 @@ def ci_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
     return True, f"{len(passed)} check(s) com sucesso" + (f", {skipped} pulado(s)/neutro(s)" if skipped else "")
 
 
+def proof_signals(runs: list[dict[str, Any]], config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Os sinais que podem provar o commit: sem o status da auditoria (`delivery.audit.statusContext`).
+
+    O workflow de auditoria so grava `success` quando o marcador aparece - ele
+    sozinho "provaria" um commit em que nenhum teste rodou. A auditoria e
+    conferida a parte (aprovada no HEAD).
+    """
+    audit_context = ((config.get("delivery") or {}).get("audit") or {}).get("statusContext")
+    return [run for run in runs if not audit_context or run.get("name") != audit_context]
+
+
 def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: bool) -> tuple[str | None, str]:
     """(frase do portao, motivo): com o CI verde no head auditado, o CI e o portao.
 
@@ -190,10 +201,7 @@ def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: boo
         return None, f"sem ler o PR no GitHub ({reason})"
     if live != head:
         return None, f"o PR no GitHub esta em {str(live)[:12]}, nao no head local {str(head)[:12]}"
-    runs, error = gh_commit_check_runs(root, head)
-    if runs is None:
-        return None, f"sem ler os checks do commit ({error})"
-    proved, detail = ci_verdict(runs)
+    proved, detail = ci_verdict(proof_signals(gh_head_check_runs(root, head), config))
     if not proved:
         return None, f"o CI nao provou o commit {head[:12]} ({detail})"
     base = (config.get("delivery") or {}).get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
@@ -212,6 +220,7 @@ __all__ = [
     "legacy_cloud_item",
     "md_cell",
     "parse_request_test_table",
+    "proof_signals",
     "stale_message",
     "unaudited_head",
 ]
