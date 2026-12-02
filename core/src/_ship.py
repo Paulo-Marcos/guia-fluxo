@@ -6,6 +6,10 @@ aberto ou atualizado (titulo = assunto do commit, corpo montado da demanda),
 mensagem de squash gravada em `.guia/queue/<ID>.msg` e status `Em PR`. O
 portao nao roda de novo num tree que ja passou por ele (D-182, `_gate`) e,
 no re-ship de um delta pequeno, roda em modo delta (D-215, `_gate_delta`).
+
+PR da nuvem (D-214, `_external_pr`): so depois da auditoria aprovada no HEAD
+(o portao executa o codigo do PR); o corpo da nuvem fica (o ship so acrescenta
+o bloco dele) e a tabela pode vir do corpo do PR.
 """
 
 from __future__ import annotations
@@ -29,10 +33,19 @@ from _constants import (
     STATUS_IN_PR,
     STATUS_IN_QUEUE,
 )
+from _external_pr import (
+    PR_SOURCE_CLOUD,
+    build_cloud_pr_body,
+    is_cloud_pr,
+    legacy_cloud_item,
+    md_cell,
+    parse_request_test_table,
+    unaudited_head,
+)
 from _gate import describe_pass, gate_commands, passed_entry, record_pass, run_gate
 from _gate_delta import describe_plan, gate_env, gate_plan, merge_base
 from _git_ops import current_branch, git_output
-from _github import gh_pr_upsert
+from _github import gh_pr_body, gh_pr_upsert
 from _merge_queue import STATE_CONFLICT, find, load
 
 QUEUE_DIR = GUIA_DIR / "queue"
@@ -51,14 +64,10 @@ def parse_request_test(raw: str) -> dict[str, str]:
     return {"request": request.strip(), "test": test.strip() or "faltando"}
 
 
-def _cell(value: str) -> str:
-    return value.replace("|", "\\|").replace("\n", " ")
-
-
 def build_pr_body(task: dict[str, Any], why: str | None, no_changelog: str | None, footer: str | None) -> str:
     parts = ["## O que muda e por quê", "", (why or "").strip() or f"{task['title']}.", ""]
     parts += ["## Pedido → Teste", "", "| Pedido | Teste |", "|---|---|"]
-    parts += [f"| {_cell(item['request'])} | {_cell(item['test'])} |" for item in task.get("requestToTest", [])]
+    parts += [f"| {md_cell(item['request'])} | {md_cell(item['test'])} |" for item in task.get("requestToTest", [])]
     parts.append("")
     if no_changelog:
         parts += [f"Sem fragmento de CHANGELOG: {no_changelog}", ""]
@@ -95,6 +104,14 @@ def _check_gate(root: Path, config: dict[str, Any], task: dict[str, Any], base: 
     record_pass(root, commands, task["id"], plan["mode"], merge_base(root, base))
 
 
+def _gate_summary(root: Path, commands: list[str]) -> str:
+    """D-214: o resultado do portao em uma frase, lido do registro que o `_check_gate` deixou."""
+    if not commands:
+        return "sem delivery.gate.full - NAO conferido pelo ship"
+    entry = passed_entry(root, commands)
+    return ", ".join(f"`{c}`" for c in commands) + (f" - {describe_pass(entry)}" if entry else "")
+
+
 def _marks_that_survive_rebase(root: Path, base: str) -> set[str]:
     """Travas desbloqueadas em commits que o rebase da fila mantem (D-167).
 
@@ -120,7 +137,7 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
     """Todas as conferencias; devolve o contexto do envio. Nao muda nada."""
     if DELIVERY_MODE != DELIVERY_MODE_PR:
         _refuse("ship e do modo pr (delivery.mode = \"pr\"); no direct o finish commita.")
-    if task.get("status") not in SHIPPABLE_STATUSES and not _queue_conflict(task):
+    if task.get("status") not in SHIPPABLE_STATUSES and not _queue_conflict(task) and not legacy_cloud_item(task):
         _refuse(f"{task['id']} esta em '{task.get('status')}'.")
     delivery = config.get("delivery") or {}
     base = delivery.get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
@@ -131,8 +148,15 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
     dirty = git_output(root, "status", "--porcelain")
     if dirty:
         _refuse("ha mudanca nao commitada no worktree - o PR mostraria outra coisa:\n" + dirty)
-    if (delivery.get("pr") or {}).get("requestToTest", True) and not task.get("requestToTest"):
-        _refuse('sem tabela Pedido -> Teste: registre com `ready --request-test "pedido :: teste"`.')
+    cloud = is_cloud_pr(task) and bool((task.get("pr") or {}).get("number"))
+    gap = unaudited_head(task, git_output(root, "rev-parse", "HEAD")) if cloud else None
+    if gap:
+        _refuse(f"PR da nuvem: {gap}.")  # D-214: nada do PR executa antes da leitura hostil
+    existing_body = gh_pr_body(root, task["pr"]["number"]) if cloud else None
+    request_to_test = task.get("requestToTest") or parse_request_test_table(existing_body or "")
+    if (delivery.get("pr") or {}).get("requestToTest", True) and not request_to_test:
+        where = " (nem no corpo do PR da nuvem)" if cloud else ""
+        _refuse(f'sem tabela Pedido -> Teste{where}: registre com `ready --request-test "pedido :: teste"`.')
     settings = changelog_settings(config)
     if settings["style"] == "fragments" and not args.no_changelog:
         if not list((root / settings["dir"]).glob(f"{task['id']}.*.md")):
@@ -150,7 +174,9 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
             "reprova. Refaca o commit da mudanca com a mensagem do `commit-message` (ela ja traz a marca)."
         )
     _check_gate(root, config, task, base, args)
-    return {"root": root, "base": base, "branch": branch, "message": message, "delivery": delivery}
+    gate = _gate_summary(root, gate_commands(config))  # D-214: vai no bloco do corpo do PR da nuvem
+    return {"root": root, "base": base, "branch": branch, "message": message, "delivery": delivery,
+            "gate": gate, "cloudBody": existing_body, "requestToTest": request_to_test}
 
 
 def ship(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path | None = None) -> dict[str, Any]:
@@ -161,18 +187,28 @@ def ship(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path | No
         _refuse(f"push falhou: {(push.stderr or push.stdout).strip()}")
     title = context["message"].splitlines()[0]
     footer = (context["delivery"].get("pr") or {}).get("footer")
-    body = build_pr_body(task, args.body, args.no_changelog, footer)
+    if context["requestToTest"] and not task.get("requestToTest"):
+        task["requestToTest"] = list(context["requestToTest"])  # D-214: lida do corpo do PR da nuvem
+    if context["cloudBody"] is not None:
+        body = build_cloud_pr_body(context["cloudBody"], task, context["gate"], context["message"],
+                                   args.no_changelog, footer)
+    else:
+        body = build_pr_body(task, args.body, args.no_changelog, footer)
     pr = gh_pr_upsert(root, context["base"], branch, title, body)
     QUEUE_DIR.mkdir(parents=True, exist_ok=True)
     (QUEUE_DIR / f"{task['id']}.msg").write_text(context["message"] + "\n", encoding="utf-8", newline="\n")
     if task.get("status") != STATUS_IN_QUEUE:  # D-197: o conflito segue na fila; o queue add o devolve a waiting
         task["status"] = STATUS_IN_PR
+    source = (task.get("pr") or {}).get("source") or (PR_SOURCE_CLOUD if context["cloudBody"] is not None else None)
+    head = git_output(root, "rev-parse", "HEAD")
     task["pr"] = {
         "number": pr["number"],
         "url": pr["url"],
         "branch": branch,
-        "head": git_output(root, "rev-parse", "HEAD"),
+        "head": head,
+        "shippedHead": head,  # D-214: de que head e a mensagem de squash
         "shippedAt": now_iso(),
+        **({"source": source} if source else {}),
     }
     return task["pr"]
 

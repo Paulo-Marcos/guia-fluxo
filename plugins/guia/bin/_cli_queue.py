@@ -15,6 +15,7 @@ from _github import gh_pr_state
 from _state import read_json
 from _dependabot import lote_human_reasons
 from _executor_spawn import ensure_executor
+from _external_pr import stale_message
 from _merge_queue import PRIORITY_HOTFIX, PRIORITY_NORMAL, STATE_CONFLICT, STATE_WAITING, find, load, mutate, ordered
 from _ship import QUEUE_DIR
 from _tasks import find_task, find_task_or_current, save_task
@@ -23,6 +24,12 @@ from _tasks import find_task, find_task_or_current, save_task
 def _status_of(task_id: str) -> str | None:
     task = find_task(task_id)
     return task.get("status") if task else None
+
+
+def _audit_of(task_id: str) -> dict[str, Any] | None:
+    """D-214: a auditoria fica na demanda - o item importado pelo 0.12.0 nao a tem."""
+    task = find_task(task_id)
+    return task.get("audit") if task else None
 
 
 def _pr_changed_paths(pr: dict[str, Any], config: dict[str, Any]) -> list[str] | None:
@@ -63,6 +70,9 @@ def _enqueue(args: argparse.Namespace) -> int:
         )
     if not message.is_file():
         raise SystemExit(f"Sem a mensagem de squash {message}: rode `guia ship` de novo.")
+    stale = stale_message(task, pr.get("head"))
+    if stale:
+        raise SystemExit(f"{task['id']}: {stale}.")  # D-214: commit novo da nuvem depois do ship
     config = read_json(PROCESS_FILE, {})
     reasons: list[str] = []
     approval = None
@@ -142,7 +152,7 @@ def _list(args: argparse.Namespace) -> int:
     rows = [
         {"id": item["id"], "pr": item.get("pr"), "priority": item.get("priority"),
          "state": item.get("state"), "waiting": why}
-        for item, why in ordered(data["items"], _status_of)
+        for item, why in ordered(data["items"], _status_of, _audit_of)
     ]
     if args.json:
         print(json.dumps({"paused": data["paused"], "pausedReason": data.get("pausedReason"),
@@ -221,12 +231,15 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _import(_args: argparse.Namespace) -> int:
-    from _cloud_import import import_labeled
+    from _cloud_import import NEXT_STEPS, import_labeled
 
     imported, warnings = import_labeled()
     for warning in warnings:
         print(f"aviso: {warning}")
     print(f"Importados da nuvem: {', '.join(imported) or 'nenhum'}")
+    if imported:
+        # D-214: o PR fica na demanda (Em PR); a fila so recebe o que o queue add confere.
+        print(f"Em PR, fora da fila - {NEXT_STEPS}.")
     return 0
 
 

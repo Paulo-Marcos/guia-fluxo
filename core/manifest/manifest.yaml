@@ -205,7 +205,7 @@ verbs:
 
   queue:
     description: |
-      QUEUE — show the merge queue (order, state, why each item waits; `--json`), put an audited PR in it (`add [D-NNN] [--priority hotfix]`, requires the approved audit on the current head; at level >= `queue` it enters approved unless something in `alwaysHuman` holds it), or bring labeled cloud PRs in (`import`). Agent may `add` at level >= `queue`. For pause/resume/remove/priority/run use `queue-control` (user-only); for the merge ok use `approve`.
+      QUEUE — show the merge queue (order, state, why each item waits; `--json`), put an audited PR in it (`add [D-NNN] [--priority hotfix]`, requires the approved audit on the current head; at level >= `queue` it enters approved unless something in `alwaysHuman` holds it), or bring labeled cloud PRs in (`import` records each one on its demand as `Em PR`, outside the queue: audit, ship and `add` follow). Agent may `add` at level >= `queue`. For pause/resume/remove/priority/run use `queue-control` (user-only); for the merge ok use `approve`.
     targets:
       agent_skill:
         body_file: bodies/queue.md

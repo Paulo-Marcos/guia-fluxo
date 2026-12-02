@@ -101,6 +101,7 @@ def record_audit(task: dict[str, Any], target: dict[str, Any], report: str, appr
     if approve:
         body += "\n" + marker(target["head"]) + "\n"
     gh_pr_comment(target["root"], pr["number"], body)
+    pr["head"] = target["head"]  # D-214: conferido igual ao remoto - o head do PR agora (commit novo da nuvem)
     task["audit"] = {
         "result": RESULT_APPROVED if approve else RESULT_REJECTED,
         "auditedSha": target["head"],

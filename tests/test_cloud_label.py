@@ -93,21 +93,21 @@ class CloudLabelTests(unittest.TestCase):
         return json.loads((self.main / ".guia" / "tasks.json").read_text(encoding="utf-8"))["tasks"][0]
 
     def test_import_brings_the_labeled_pr_without_audit(self) -> None:
+        # D-214: o import grava o PR na demanda (Em PR), nao na fila - item sem auditoria
+        # nem mensagem de squash travava o ship e o queue add.
         out = self._ok("queue", "import").stdout
-        items = self._queue()["items"]
-        self.assertEqual([(i["id"], i["pr"], i["enqueuedBy"]) for i in items], [("D-001", 7, "cloud-label")])
-        self.assertIsNone(items[0]["auditedSha"])
+        self.assertFalse((self.main / ".guia" / "queue.json").exists(), "a fila so recebe o queue add")
+        task = self._task()
+        self.assertEqual((task["status"], task["pr"]["number"], task["pr"]["source"]), ("Em PR", 7, "cloud"))
+        self.assertNotIn("audit", task)
         self.assertIn("feature-solta", out, "PR sem demanda so gera aviso")
-        self.assertEqual(self._task()["status"], "Na fila")
-        listing = json.loads(self._ok("queue", "--json").stdout)
-        self.assertIn("auditoria", listing["items"][0]["waiting"])
         self._ok("queue", "import")
-        self.assertEqual(len(self._queue()["items"]), 1, "importar de novo nao duplica")
+        self.assertEqual(self._task()["pr"], task["pr"], "importar de novo nao muda nada")
 
     def test_executor_imports_but_never_integrates_without_audit(self) -> None:
         self._ok("approve", "--all")
         self._ok("queue", "run")
-        self.assertEqual([i["id"] for i in self._queue()["items"]], ["D-001"])
+        self.assertEqual(self._task()["status"], "Em PR", "D-214: importada, fora da fila ate o queue add")
         prs = json.loads(Path(str(self.fixture) + ".prs.json").read_text(encoding="utf-8"))
         self.assertNotIn("merged", prs[0])
 

@@ -102,7 +102,21 @@ def mutate(change: Callable[[dict[str, Any]], Any]) -> Any:
         return result
 
 
-def waiting_reason(item: dict[str, Any], status_of: Callable[[str], str | None]) -> str | None:
+AuditOf = Callable[[str], "dict[str, Any] | None"]
+
+
+def _unaudited_reason(item: dict[str, Any], audit_of: AuditOf | None) -> str:
+    """D-130/D-214: item que o `queue import` antigo pos na fila sem auditoria nem mensagem de squash."""
+    audit = (audit_of(item["id"]) if audit_of else None) or {}
+    if audit.get("result") == "approved":
+        return (f"auditoria aprovada na demanda (head {str(audit.get('auditedSha'))[:12]}), ainda nao no item: "
+                f"ship (grava a mensagem de squash) e queue add {item['id']}")
+    return ("sem auditoria: no PC, guia worktree add e audit --approve ANTES do ship (o ship executa o codigo), "
+            "depois ship e queue add")
+
+
+def waiting_reason(item: dict[str, Any], status_of: Callable[[str], str | None],
+                   audit_of: AuditOf | None = None) -> str | None:
     """Por que o item ainda nao integra (None = elegivel)."""
     if item.get("state") == STATE_CONFLICT:
         return f"conflito: {item.get('conflictReason')} - o gerente da fila resolve (queue-control run)"
@@ -112,8 +126,7 @@ def waiting_reason(item: dict[str, Any], status_of: Callable[[str], str | None])
     if open_deps:
         return f"depende de {', '.join(open_deps)} (aberta)"
     if not item.get("auditedSha"):
-        # D-130: item importado da nuvem chega sem auditoria.
-        return "sem auditoria: no PC, guia worktree add e audit --approve ANTES do ship (o ship executa o codigo), depois ship e queue add"
+        return _unaudited_reason(item, audit_of)
     if not item.get("approval"):
         if item.get("humanReason"):
             return f"aguarda o dono (alwaysHuman: {item['humanReason']}) - guia approve"
@@ -121,10 +134,11 @@ def waiting_reason(item: dict[str, Any], status_of: Callable[[str], str | None])
     return None
 
 
-def ordered(items: list[dict[str, Any]], status_of: Callable[[str], str | None]) -> list[tuple[dict[str, Any], str | None]]:
+def ordered(items: list[dict[str, Any]], status_of: Callable[[str], str | None],
+            audit_of: AuditOf | None = None) -> list[tuple[dict[str, Any], str | None]]:
     """Itens na ordem de integracao (hotfix a frente, depois FIFO), com o motivo de espera."""
     ranked = sorted(items, key=lambda i: (i.get("priority") != PRIORITY_HOTFIX, i.get("enqueuedAt") or ""))
-    return [(item, waiting_reason(item, status_of)) for item in ranked]
+    return [(item, waiting_reason(item, status_of, audit_of)) for item in ranked]
 
 
 def find(data: dict[str, Any], task_id: str) -> dict[str, Any] | None:

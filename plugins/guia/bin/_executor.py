@@ -31,7 +31,7 @@ from _audit import patch_id
 from _auto_finish import sweep_integrated, try_auto_finish
 from _chat_sync import pending_rename, rename_line
 from _clock import now_iso
-from _cloud_import import import_labeled
+from _cloud_import import NEXT_STEPS, import_labeled
 from _constants import (
     DELIVERY_BASE_BRANCH_DEFAULT,
     ROOT,
@@ -479,7 +479,7 @@ def _chat_rename(item: dict[str, Any]) -> None:
 
 
 def _import_cloud_prs() -> None:
-    """D-130: ao iniciar, traz os PRs da nuvem (rotulo guia:fila) sem auditoria."""
+    """D-130/D-214: ao iniciar, grava os PRs da nuvem (rotulo guia:fila) nas demandas, em `Em PR`."""
     # Etapa acessoria: falha do gh aqui nao pode parar a integracao da fila.
     try:
         imported, warnings = import_labeled()
@@ -489,7 +489,7 @@ def _import_cloud_prs() -> None:
     for warning in warnings:
         print(f"aviso: {warning}")
     if imported:
-        print(f"Importados da nuvem (sem auditoria, nao integram ainda): {', '.join(imported)}")
+        print(f"Importados da nuvem (Em PR, fora da fila ate o queue add): {', '.join(imported)} - {NEXT_STEPS}")
 
 
 def _dependabot_on_idle(config: dict[str, Any]) -> None:

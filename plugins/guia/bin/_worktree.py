@@ -206,7 +206,8 @@ def create_worktree(
         _inside(rel)
     if start.startswith("origin/"):
         run_git("fetch", "-q", "origin", start.split("/", 1)[1], check=False)
-    git_worktree_add(branch, absolute_path, start)
+    # D-214: branch de PR (da nuvem) e codigo ainda nao auditado - o checkout nao roda hook dele.
+    git_worktree_add(branch, absolute_path, start, no_hooks=bool(pr_branch) and branch == pr_branch)
     copied, linked = _prepare(absolute_path, settings)
     task["worktree"] = {
         "enabled": True,

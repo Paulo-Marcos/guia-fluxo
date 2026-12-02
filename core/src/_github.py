@@ -633,12 +633,19 @@ def gh_bot_prs(cwd: Path) -> list[dict[str, Any]]:
 
 
 def gh_labeled_prs(cwd: Path, label: str) -> list[dict[str, Any]]:
-    """PRs abertos com o rotulo `label`: numero, titulo, branch e head (D-130)."""
+    """PRs abertos com o rotulo `label`: numero, titulo, branch, head, url e corpo (D-130, D-214)."""
     fixture = _fixture()
     if fixture is not None:
         return list(fixture.get("__labeled__", []))
     return _gh_json(cwd, "pr", "list", "--label", label, "--state", "open",
-                    "--json", "number,title,headRefName,headRefOid")
+                    "--json", "number,title,headRefName,headRefOid,url,body")
+
+
+def gh_pr_body(cwd: Path, number: int) -> str:
+    """Corpo atual do PR (D-214): o `ship` de um PR da nuvem acrescenta, nao reescreve."""
+    if _fixture() is not None:
+        return str(next((pr.get("body") or "" for pr in _fixture_prs() if pr["number"] == number), ""))
+    return str(_gh_json(cwd, "pr", "view", str(number), "--json", "body").get("body") or "")
 
 
 def gh_pr_close(cwd: Path, number: int, comment: str) -> None:
@@ -684,6 +691,7 @@ __all__ = [
     "gh_bot_prs",
     "gh_commit_ci",
     "gh_labeled_prs",
+    "gh_pr_body",
     "gh_pr_checks",
     "gh_pr_close",
     "gh_pr_comment",

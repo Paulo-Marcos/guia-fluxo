@@ -32,6 +32,8 @@ from _constants import (
 )
 from _lease import describe_executor, executor_status
 from _merge_queue import STATE_CONFLICT, find, load
+from _external_pr import is_cloud_pr, stale_message
+from _ship import QUEUE_DIR
 from _task_view import briefing_required, needs_briefing
 from _tasks import chat_warning
 
@@ -70,6 +72,11 @@ def _in_pr(task: dict[str, Any], level: str) -> dict[str, Any]:
         return _step(STEP_AUDIT, "o head do PR ainda nao foi auditado", level)
     if audit.get("result") != "approved":
         return _stop("auditoria reprovou: corrija os achados na branch e rode o ship", level, "agente")
+    if is_cloud_pr(task) and not (QUEUE_DIR / f"{task['id']}.msg").is_file():
+        # D-214: PR da nuvem auditado - o ship roda o portao e grava a mensagem de squash (o corpo fica).
+        return _step(STEP_SHIP, "auditada, mas sem a mensagem de squash: o ship roda o portao e a grava", level)
+    if stale_message(task, pr.get("head")):
+        return _step(STEP_SHIP, "commit novo da nuvem depois do ship: a mensagem de squash e de outro head", level)
     if rank(level) < rank("queue"):
         return _stop("nivel pr: entrar na fila e do dono (queue add + approve)", level)
     return _step(STEP_QUEUE_ADD, "auditada no head atual", level)
@@ -89,6 +96,8 @@ def _in_queue(task: dict[str, Any], level: str, config: dict[str, Any]) -> dict[
         return _stop("status Na fila, mas fora da fila: rode `guia queue` e confira", level)
     if item.get("state") == STATE_CONFLICT:
         return _conflict(task, item, level)
+    if item.get("enqueuedBy") == "cloud-label" and not item.get("auditedSha"):
+        return _in_pr(task, level)  # D-214: item do import antigo - audit, ship e o queue add o completa
     if not item.get("approval"):
         reason = item.get("humanReason") or "sem aprovacao de merge"
         return _stop(f"aguarda o approve do dono ({reason})", level)
