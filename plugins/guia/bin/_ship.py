@@ -7,9 +7,9 @@ mensagem de squash gravada em `.guia/queue/<ID>.msg` e status `Em PR`. O
 portao nao roda de novo num tree que ja passou por ele (D-182, `_gate`) e,
 no re-ship de um delta pequeno, roda em modo delta (D-215, `_gate_delta`).
 
-PR da nuvem (D-214, `_external_pr`): o corpo da nuvem fica (o ship so
-acrescenta o bloco dele), a tabela pode vir do corpo do PR e, com o CI do PR
-verde no head auditado, o CI e o portao.
+PR da nuvem (D-214, `_external_pr`): so depois da auditoria aprovada no HEAD
+(o portao executa o codigo do PR); o corpo da nuvem fica (o ship so acrescenta
+o bloco dele) e a tabela pode vir do corpo do PR.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from _constants import (
 from _external_pr import (
     PR_SOURCE_CLOUD,
     build_cloud_pr_body,
-    ci_gate,
     is_cloud_pr,
     legacy_cloud_item,
     md_cell,
@@ -174,15 +173,8 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
             "(o commit que toca o arquivo travado). Commit vazio ou merge some no rebase da fila e o lock-check do PR "
             "reprova. Refaca o commit da mudanca com a mensagem do `commit-message` (ela ja traz a marca)."
         )
-    force_local = bool(getattr(args, "rerun_gate", False) or getattr(args, "full_gate", False))
-    gate, why_local = ci_gate(task, root, config, force_local) if cloud else (None, "")
-    if gate:
-        print(f"Guia Fluxo: {gate}.", file=sys.stderr)
-    else:
-        if why_local:
-            print(f"Guia Fluxo: PR da nuvem, portao local - {why_local}.", file=sys.stderr)
-        _check_gate(root, config, task, base, args)  # D-215: completo ou delta, pelo plano dele
-        gate = _gate_summary(root, gate_commands(config))
+    _check_gate(root, config, task, base, args)
+    gate = _gate_summary(root, gate_commands(config))  # D-214: vai no bloco do corpo do PR da nuvem
     return {"root": root, "base": base, "branch": branch, "message": message, "delivery": delivery,
             "gate": gate, "cloudBody": existing_body, "requestToTest": request_to_test}
 

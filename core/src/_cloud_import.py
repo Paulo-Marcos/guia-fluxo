@@ -50,7 +50,8 @@ IMPORTABLE_STATUSES = frozenset({
 _ODD_STATUSES = frozenset({STATUS_BLOCKED, STATUS_CANCELLED})
 NEXT_STEPS = ("no PC: guia worktree add D-NNN, audit --approve no head (o ship recusa antes dela: o portao executa o codigo), "
               "ship (portao + mensagem de squash, mantem o corpo da nuvem) e queue add; commit novo da nuvem: "
-              "git fetch origin e git reset --hard origin/<branch> (pull/merge rodariam hook do PR antes da auditoria)")
+              "git -c core.hooksPath=NUL fetch origin e git -c core.hooksPath=NUL reset --hard origin/<branch> "
+              "(sem o -c, pull/merge/reset rodam hook do PR antes da auditoria)")
 
 
 def _task_for_branch(branch: str) -> dict[str, Any] | None:

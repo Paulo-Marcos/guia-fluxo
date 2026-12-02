@@ -779,10 +779,7 @@ grava cada PR com o rótulo na sua demanda, como `Em PR` (D-214) — não na fil
 Daí o PR segue o trilho de qualquer outro, no PC, que tem a skill: auditoria
 no head, `ship` (portão e mensagem de squash; o corpo escrito pela nuvem fica,
 e o ship só acrescenta o bloco dele) e `queue add`. A tabela Pedido → Teste
-vem do corpo do PR quando a demanda não tem uma. Com o CI do PR verde no
-head auditado (check runs do SHA, ao menos uma com sucesso), o CI é o portão:
-o `ship` não roda o portão local completo (`--rerun-gate` roda); o merge
-continua exigindo CI verde no head rebaseado. Sem a auditoria aprovada no
+vem do corpo do PR quando a demanda não tem uma. Sem a auditoria aprovada no
 HEAD, o `ship` recusa: o portão executa o código do PR.
 
 **Release na fila.** O PR `release-vX.Y.Z` entra como `kind: release`. Depois

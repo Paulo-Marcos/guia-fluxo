@@ -117,11 +117,6 @@ def _audit_workflow(root: Path) -> dict[str, Any]:
     return _fact("audit-workflow", None, ".github/workflows/", "nenhum workflow de issue_comment que grave status")
 
 
-def audit_workflow_context(root: Path) -> str | None:
-    """O contexto de status que o workflow de auditoria de `root` grava (D-214), ou None."""
-    return (_audit_workflow(root).get("value") or {}).get("statusContext")
-
-
 def _ci_aggregator(root: Path) -> dict[str, Any]:
     for path in _workflows(root):
         jobs = _load_yaml(path).get("jobs") or {}
