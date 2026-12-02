@@ -22,9 +22,10 @@ _BUSY = (FileExistsError, PermissionError)
 
 
 def read_json(path: Path, default: Any) -> Any:
-    if not path.exists():
-        return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    """Le o JSON (`default` se nao existe). D-225: no Windows a leitura falha
+    enquanto outro processo troca o arquivo - espera, como a escrita (D-132)."""
+    text = _retry(lambda: path.read_text(encoding="utf-8") if path.exists() else None, path)
+    return default if text is None else json.loads(text)
 
 
 def write_json(path: Path, payload: Any, readable: bool = False) -> None:
@@ -66,12 +67,11 @@ def file_lock(lock: Path) -> Iterator[None]:
         _retry(lambda: lock.unlink(missing_ok=True), lock)
 
 
-def _retry(action: Any, path: Path) -> None:
+def _retry(action: Any, path: Path) -> Any:
     deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
     while True:
         try:
-            action()
-            return
+            return action()
         except PermissionError:
             if time.monotonic() > deadline:
                 raise SystemExit(f"{path} bloqueado por outro processo ha mais de {LOCK_TIMEOUT_SECONDS:.0f}s.")
