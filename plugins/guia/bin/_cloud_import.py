@@ -48,7 +48,7 @@ IMPORTABLE_STATUSES = frozenset({
 })
 # Fora do trilho de proposito: alguem pausou ou encerrou a demanda com o PR aberto.
 _ODD_STATUSES = frozenset({STATUS_BLOCKED, STATUS_CANCELLED})
-NEXT_STEPS = ("no PC: guia worktree add D-NNN, audit --approve no head (antes do ship: o portao executa o codigo), "
+NEXT_STEPS = ("no PC: guia worktree add D-NNN, audit --approve no head (o ship recusa antes dela: o portao executa o codigo), "
               "ship (portao + mensagem de squash, mantem o corpo da nuvem) e queue add")
 
 
@@ -60,14 +60,16 @@ def _task_for_branch(branch: str) -> dict[str, Any] | None:
 def _skip_reason(task: dict[str, Any], pr: dict[str, Any]) -> str | None:
     """None = importar; "" = ja passou do import (silencio); texto = aviso."""
     status = task.get("status")
+    recorded = (task.get("pr") or {}).get("number")
+    if recorded == pr["number"]:
+        return ""  # ja importado: o status pode ter voltado (ready), o PR gravado fica
+    if recorded:
+        return (f"PR #{pr['number']} ({pr['headRefName']}): {task['id']} ja tem o PR #{recorded} - "
+                "nao importado; confira qual dos dois vale.")
     if status in IMPORTABLE_STATUSES:
         return None
     if status in _ODD_STATUSES:
         return f"PR #{pr['number']}: {task['id']} esta em '{status}' - nao importado."
-    recorded = (task.get("pr") or {}).get("number")
-    if recorded and recorded != pr["number"]:
-        return (f"PR #{pr['number']} ({pr['headRefName']}): {task['id']} ja tem o PR #{recorded} - "
-                "nao importado; confira qual dos dois vale.")
     return ""
 
 

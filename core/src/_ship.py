@@ -41,6 +41,7 @@ from _external_pr import (
     legacy_cloud_item,
     md_cell,
     parse_request_test_table,
+    unaudited_head,
 )
 from _gate import describe_pass, gate_commands, passed_entry, record_pass, run_gate
 from _gate_delta import describe_plan, gate_env, gate_plan, merge_base
@@ -149,6 +150,9 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
     if dirty:
         _refuse("ha mudanca nao commitada no worktree - o PR mostraria outra coisa:\n" + dirty)
     cloud = is_cloud_pr(task) and bool((task.get("pr") or {}).get("number"))
+    gap = unaudited_head(task, git_output(root, "rev-parse", "HEAD")) if cloud else None
+    if gap:
+        _refuse(f"PR da nuvem: {gap}.")  # D-214: nada do PR executa antes da leitura hostil
     existing_body = gh_pr_body(root, task["pr"]["number"]) if cloud else None
     request_to_test = task.get("requestToTest") or parse_request_test_table(existing_body or "")
     if (delivery.get("pr") or {}).get("requestToTest", True) and not request_to_test:
@@ -203,11 +207,13 @@ def ship(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path | No
     if task.get("status") != STATUS_IN_QUEUE:  # D-197: o conflito segue na fila; o queue add o devolve a waiting
         task["status"] = STATUS_IN_PR
     source = (task.get("pr") or {}).get("source") or (PR_SOURCE_CLOUD if context["cloudBody"] is not None else None)
+    head = git_output(root, "rev-parse", "HEAD")
     task["pr"] = {
         "number": pr["number"],
         "url": pr["url"],
         "branch": branch,
-        "head": git_output(root, "rev-parse", "HEAD"),
+        "head": head,
+        "shippedHead": head,  # D-214: de que head e a mensagem de squash
         "shippedAt": now_iso(),
         **({"source": source} if source else {}),
     }

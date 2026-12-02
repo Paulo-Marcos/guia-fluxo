@@ -15,6 +15,7 @@ from _github import gh_pr_state
 from _state import read_json
 from _dependabot import lote_human_reasons
 from _executor_spawn import ensure_executor
+from _external_pr import stale_message
 from _merge_queue import PRIORITY_HOTFIX, PRIORITY_NORMAL, STATE_CONFLICT, STATE_WAITING, find, load, mutate, ordered
 from _ship import QUEUE_DIR
 from _tasks import find_task, find_task_or_current, save_task
@@ -69,6 +70,9 @@ def _enqueue(args: argparse.Namespace) -> int:
         )
     if not message.is_file():
         raise SystemExit(f"Sem a mensagem de squash {message}: rode `guia ship` de novo.")
+    stale = stale_message(task, pr.get("head"))
+    if stale:
+        raise SystemExit(f"{task['id']}: {stale}.")  # D-214: commit novo da nuvem depois do ship
     config = read_json(PROCESS_FILE, {})
     reasons: list[str] = []
     approval = None

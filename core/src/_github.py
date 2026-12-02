@@ -648,6 +648,29 @@ def gh_pr_body(cwd: Path, number: int) -> str:
     return str(_gh_json(cwd, "pr", "view", str(number), "--json", "body").get("body") or "")
 
 
+def check_runs_endpoint(sha: str) -> str:
+    """`gh api` resolve `{owner}/{repo}` pelo remoto do `cwd`; o fixture usa a mesma chave."""
+    return f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100"
+
+
+def gh_commit_check_runs(cwd: Path, sha: str) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """(check runs do commit `sha`, erro) - preso ao SHA, nao ao PR (D-214: CI como portao)."""
+    endpoint = check_runs_endpoint(sha)
+    fixture = _fixture()
+    if fixture is not None:
+        data = fixture.get(endpoint)
+        return (list(data.get("check_runs") or []), None) if data is not None else ([], None)
+    if shutil.which("gh") is None:
+        return None, "gh ausente"
+    result = subprocess.run(["gh", "api", endpoint], cwd=cwd, text=True, encoding="utf-8", capture_output=True)
+    if result.returncode != 0:
+        return None, ((result.stderr or result.stdout).strip().splitlines() or ["erro"])[0]
+    try:
+        return list(json.loads(result.stdout).get("check_runs") or []), None
+    except ValueError:
+        return None, "resposta nao e JSON"
+
+
 def gh_pr_close(cwd: Path, number: int, comment: str) -> None:
     """Fecha o PR com um comentario (D-129: PR do bot incorporado ao lote)."""
     if _fixture() is not None:
@@ -692,6 +715,8 @@ __all__ = [
     "gh_commit_ci",
     "gh_labeled_prs",
     "gh_pr_body",
+    "check_runs_endpoint",
+    "gh_commit_check_runs",
     "gh_pr_checks",
     "gh_pr_close",
     "gh_pr_comment",

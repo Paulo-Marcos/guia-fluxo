@@ -32,7 +32,7 @@ from _constants import (
 )
 from _lease import describe_executor, executor_status
 from _merge_queue import STATE_CONFLICT, find, load
-from _external_pr import is_cloud_pr
+from _external_pr import is_cloud_pr, stale_message
 from _ship import QUEUE_DIR
 from _task_view import briefing_required, needs_briefing
 from _tasks import chat_warning
@@ -75,6 +75,8 @@ def _in_pr(task: dict[str, Any], level: str) -> dict[str, Any]:
     if is_cloud_pr(task) and not (QUEUE_DIR / f"{task['id']}.msg").is_file():
         # D-214: PR da nuvem auditado - o ship roda o portao e grava a mensagem de squash (o corpo fica).
         return _step(STEP_SHIP, "auditada, mas sem a mensagem de squash: o ship roda o portao e a grava", level)
+    if stale_message(task, pr.get("head")):
+        return _step(STEP_SHIP, "commit novo da nuvem depois do ship: a mensagem de squash e de outro head", level)
     if rank(level) < rank("queue"):
         return _stop("nivel pr: entrar na fila e do dono (queue add + approve)", level)
     return _step(STEP_QUEUE_ADD, "auditada no head atual", level)

@@ -1,15 +1,21 @@
 """PR aberto fora do PC - pela sessao na nuvem (D-214).
 
 O `queue import` grava o PR na demanda com `pr.source = "cloud"`. Dali o PR
-segue o trilho de qualquer outro (audit -> ship -> queue add), com tres
-diferencas que moram aqui:
+segue o trilho de qualquer outro (audit -> ship -> queue add), com estas
+diferencas, que moram aqui:
 
+- o `ship` so roda depois da auditoria aprovada no HEAD: o portao executa o
+  codigo do PR, e o rotulo pode vir de qualquer colaborador com escrita;
 - o corpo e de quem abriu o PR: o `ship` o mantem e so acrescenta (ou troca,
   num ship seguinte) o bloco do Guia entre marcadores;
 - a tabela Pedido -> Teste vem do corpo do PR quando a demanda nao tem uma;
-- com o CI do PR verde no head auditado, o CI e o portao: o `ship` grava a
-  mensagem de squash sem rodar o portao local completo (`--rerun-gate` roda).
-  O merge continua exigindo CI verde no head rebaseado (executor).
+- com o CI verde no head auditado, o CI e o portao: o `ship` grava a mensagem
+  de squash sem rodar o portao local completo (`--rerun-gate` roda). "Verde" e
+  prova de que algo rodou: check runs do SHA exato, todas concluidas, nenhuma
+  vermelha e ao menos uma com sucesso. O merge continua exigindo CI verde no
+  head rebaseado (executor);
+- a mensagem de squash e de um head (`pr.shippedHead`): commit novo da nuvem
+  depois do ship pede outro ship antes do `queue add`.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ from typing import Any
 
 from _constants import DELIVERY_BASE_BRANCH_DEFAULT, STATUS_IN_QUEUE
 from _git_ops import git_output
-from _github import checks_policy, gh_pr_checks, gh_pr_state
+from _github import gh_commit_check_runs, gh_pr_state
 from _merge_queue import find, load
 
 PR_SOURCE_CLOUD = "cloud"
@@ -28,6 +34,9 @@ SHIP_BLOCK_START = "<!-- guia:ship -->"
 SHIP_BLOCK_END = "<!-- /guia:ship -->"
 _SHIP_BLOCK = re.compile(re.escape(SHIP_BLOCK_START) + r".*?" + re.escape(SHIP_BLOCK_END), re.DOTALL)
 _CELL_SPLIT = re.compile(r"(?<!\\)\|")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+# Conclusoes de check run que nao barram, mas tambem nao provam nada sozinhas.
+_NEUTRAL = frozenset({"skipped", "neutral"})
 
 
 def md_cell(value: str) -> str:
@@ -46,13 +55,27 @@ def _cells(line: str) -> list[str] | None:
     return [cell.strip().replace("\\|", "|") for cell in _CELL_SPLIT.split(inner)]
 
 
+def _outside_fences(body: str) -> list[str]:
+    """As linhas do corpo fora de blocos de codigo cercados (``` ou ~~~): exemplo nao e a tabela."""
+    lines: list[str] = []
+    fenced = False
+    for line in (body or "").splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            lines.append("")  # corta uma tabela que encoste na cerca
+            continue
+        lines.append("" if fenced else line)
+    return lines
+
+
 def parse_request_test_table(body: str) -> list[dict[str, str]]:
     """A tabela `| Pedido | Teste |` de um corpo de PR - a que a nuvem escreve e a do ship.
 
     Acha pelo cabecalho, nao pelo titulo da secao (a nuvem escreve "Pedido → teste",
-    "Pedido -> Teste"...). So a primeira tabela; linha sem as duas celulas fica de fora.
+    "Pedido -> Teste"...). So a primeira tabela fora de bloco de codigo; linha sem
+    as duas celulas fica de fora.
     """
-    lines = (body or "").splitlines()
+    lines = _outside_fences(body)
     for index, line in enumerate(lines):
         header = _cells(line)
         if not header or len(header) < 2 or [h.lower() for h in header[:2]] != ["pedido", "teste"]:
@@ -103,32 +126,78 @@ def is_cloud_pr(task: dict[str, Any]) -> bool:
     return (task.get("pr") or {}).get("source") == PR_SOURCE_CLOUD or legacy_cloud_item(task)
 
 
-def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: bool) -> tuple[str | None, str]:
-    """(frase do portao, motivo): com o CI do PR verde no head auditado, o CI e o portao.
+def unaudited_head(task: dict[str, Any], head: str | None) -> str | None:
+    """Por que o ship de um PR da nuvem nao pode rodar neste head (None = auditado e aprovado nele).
 
-    Frase None = o portao local roda; o motivo diz por que. Conferido no momento
-    do ship: o head local, o do PR no GitHub e o auditado sao o mesmo commit, e
-    os checks desse head estao verdes (leitura unica, sem esperar).
+    O portao executa o codigo do PR; o rotulo pode vir de qualquer colaborador
+    com escrita. A leitura hostil da auditoria vem antes de qualquer execucao.
+    """
+    audit = task.get("audit") or {}
+    if audit.get("result") == "approved" and head and audit.get("auditedSha") == head:
+        return None
+    if audit.get("result") == "approved":
+        return (f"a auditoria aprovada e do head {str(audit.get('auditedSha'))[:12]}, mas o HEAD e {str(head)[:12]}: "
+                "audite o head novo antes do ship (o portao executa o codigo do PR)")
+    return "audite o head antes do ship: `guia audit --report ... --approve` (o portao executa o codigo do PR)"
+
+
+def stale_message(task: dict[str, Any], head: str | None) -> str | None:
+    """A mensagem de squash de um PR da nuvem e de outro head: commit novo depois do ship."""
+    shipped = (task.get("pr") or {}).get("shippedHead")
+    if not is_cloud_pr(task) or not shipped or not head or shipped == head:
+        return None
+    return (f"a mensagem de squash e do head {shipped[:12]}, mas o PR esta em {head[:12]}: "
+            "rode o ship de novo (marcas [unlock:] e bloco do corpo do head novo)")
+
+
+def ci_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
+    """(o CI provou o commit?, por que) a partir das check runs de UM SHA.
+
+    Prova = todas concluidas, nenhuma vermelha e ao menos uma com sucesso.
+    Nenhum check, so pulados/neutros, ou algo ainda rodando nao provam nada.
+    """
+    if not runs:
+        return False, "nenhum check rodou neste commit"
+    running = [r.get("name") or "?" for r in runs if r.get("status") != "completed"]
+    if running:
+        return False, f"ainda rodando: {', '.join(running)}"
+    failing = [f"{r.get('name') or '?'} ({r.get('conclusion')})" for r in runs
+               if r.get("conclusion") not in _NEUTRAL and r.get("conclusion") != "success"]
+    if failing:
+        return False, f"vermelho em {', '.join(failing)}"
+    passed = [r for r in runs if r.get("conclusion") == "success"]
+    if not passed:
+        return False, "nenhum check passou (so pulados ou neutros)"
+    skipped = len(runs) - len(passed)
+    return True, f"{len(passed)} check(s) com sucesso" + (f", {skipped} pulado(s)/neutro(s)" if skipped else "")
+
+
+def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: bool) -> tuple[str | None, str]:
+    """(frase do portao, motivo): com o CI verde no head auditado, o CI e o portao.
+
+    Frase None = o portao local roda; o motivo diz por que. Pressupoe o head
+    auditado (o preflight recusa antes). Confere que o PR no GitHub esta no
+    head local e le as check runs desse SHA - nao as "do PR", que podem ser de
+    outro head.
     """
     if rerun:
         return None, "--rerun-gate pediu o portao local"
     head = git_output(root, "rev-parse", "HEAD")
-    audit = task.get("audit") or {}
-    if audit.get("result") != "approved" or audit.get("auditedSha") != head:
-        return None, "o head local nao e o auditado: o CI so vale como portao no head auditado"
     number = (task.get("pr") or {}).get("number")
     try:
         live = gh_pr_state(root, number).get("head")
     except SystemExit as reason:
         return None, f"sem ler o PR no GitHub ({reason})"
     if live != head:
-        return None, f"o PR no GitHub esta em {str(live)[:12]}, nao no head local"
-    policy, no_checks = checks_policy(((config.get("delivery") or {}).get("queue")))
-    reading = gh_pr_checks(root, number, 0, policy=policy, no_checks=no_checks)
-    if reading.verdict != "pass":
-        return None, f"CI do PR nao esta verde ({reading.detail})"
+        return None, f"o PR no GitHub esta em {str(live)[:12]}, nao no head local {str(head)[:12]}"
+    runs, error = gh_commit_check_runs(root, head)
+    if runs is None:
+        return None, f"sem ler os checks do commit ({error})"
+    proved, detail = ci_verdict(runs)
+    if not proved:
+        return None, f"o CI nao provou o commit {head[:12]} ({detail})"
     base = (config.get("delivery") or {}).get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
-    return (f"CI do PR verde no head auditado {head[:12]} ({reading.detail}); portao local nao rodou - "
+    return (f"CI do PR verde no head auditado {head[:12]} ({detail}); portao local nao rodou - "
             f"o merge exige CI verde de novo no head rebaseado em {base} (`ship --rerun-gate` roda o local)"), ""
 
 
@@ -138,8 +207,11 @@ __all__ = [
     "SHIP_BLOCK_START",
     "build_cloud_pr_body",
     "ci_gate",
+    "ci_verdict",
     "is_cloud_pr",
     "legacy_cloud_item",
     "md_cell",
     "parse_request_test_table",
+    "stale_message",
+    "unaudited_head",
 ]
