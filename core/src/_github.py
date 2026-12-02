@@ -533,6 +533,7 @@ def gh_commit_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
     return _as_array(result.stdout) if result.returncode == 0 else []
 
 
+CHECK_RUN_PAGES = 10  # ate 1000 checks por commit
 _STATUS_STATE = {"success": ("completed", "success"), "failure": ("completed", "failure"),
                  "error": ("completed", "failure"), "pending": ("in_progress", None)}
 
@@ -545,9 +546,12 @@ def gh_commit_check_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
     if not slug:
         return []
     signals: list[dict[str, Any]] = []
-    data, _error = gh_api(f"repos/{slug}/commits/{sha}/check-runs?per_page=100")
-    for run in (data or {}).get("check_runs") or []:
-        signals.append({"name": run.get("name"), "status": run.get("status"), "conclusion": run.get("conclusion")})
+    for page in range(1, CHECK_RUN_PAGES + 1):
+        data, _error = gh_api(f"repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}")
+        runs = (data or {}).get("check_runs") or []
+        signals += [{"name": r.get("name"), "status": r.get("status"), "conclusion": r.get("conclusion")} for r in runs]
+        if len(runs) < 100:
+            break
     data, _error = gh_api(f"repos/{slug}/commits/{sha}/status")
     for status in (data or {}).get("statuses") or []:
         state, conclusion = _STATUS_STATE.get(status.get("state"), ("in_progress", None))

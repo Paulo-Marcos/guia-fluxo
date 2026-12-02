@@ -55,7 +55,7 @@ from _github import (
 )
 from _lease import LEASE_FILE, LEASE_STALE_MINUTES_DEFAULT
 from _lease import read_lease as _read_lease
-from _main_ci import commit_ci
+from _main_ci import commit_ci, freeze_scope
 from _merge_queue import PRIORITY_HOTFIX, STATE_CONFLICT, find, load, mutate, ordered
 from _tasks import chat_hint, find_task, save_task
 from _worktree import remove_worktree
@@ -360,6 +360,13 @@ def _thaw(sha: str, detail: str) -> None:
         print(f"  FILA DESCONGELADA: main verde em {sha[:12]} ({detail}).")
 
 
+def _thaw_hint(data: dict[str, Any]) -> str:
+    """Congelamento da D-216 sai sozinho; o anterior a ela (sem `frozen`) so com o dono."""
+    if (data.get("frozen") or {}).get("by") == FROZEN_BY_MAIN_CI:
+        return "descongela sozinha quando a main ficar verde"
+    return "congelamento anterior a D-216: so sai com `guia queue resume` do dono"
+
+
 def _thaw_if_main_green(config: dict[str, Any], data: dict[str, Any]) -> bool:
     """Congelada pela main: a ponta da base voltou ao verde (fix direto, run refeito)? Descongela."""
     if (data.get("frozen") or {}).get("by") != FROZEN_BY_MAIN_CI:
@@ -522,7 +529,7 @@ def _pass(config: dict[str, Any], tried: set[str], once: bool) -> tuple[int, str
         eligible = _eligible(data, tried)
         if frozen and not eligible:
             print(f"Fila congelada: {data['frozenReason']}. Integra so hotfix (CI verde no head rebaseado); "
-                  "descongela sozinha quando a main ficar verde.")
+                  + _thaw_hint(data) + ".")
             return merged, PASS_STOPPED
         if not eligible:
             if not data["items"]:
@@ -574,6 +581,9 @@ def _handed_over(tried: set[str], stale_minutes: float) -> bool:
 def run(config: dict[str, Any], once: bool = False) -> int:
     """Passa pela fila ate esvaziar; devolve quantos itens foram integrados."""
     queue_cfg = (config.get("delivery") or {}).get("queue") or {}
+    # D-216: `freezeOn` mal escrito recusa ANTES de qualquer merge - validado so no
+    # CI da main (depois do merge), ele deixava integrar sem acompanhar a combinacao.
+    freeze_scope(queue_cfg)
     stale = float(queue_cfg.get("leaseStaleMinutes") or LEASE_STALE_MINUTES_DEFAULT)
     acquire_lease(stale)
     _import_cloud_prs()

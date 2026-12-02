@@ -153,8 +153,10 @@ def _list(args: argparse.Namespace) -> int:
         print(f"Fila PAUSADA: {data.get('pausedReason') or 'sem motivo'}")
     if data.get("frozenReason"):
         print(f"Fila CONGELADA: {data['frozenReason']}")
+        thaws = (data.get("frozen") or {}).get("by") == "main-ci"
         print("  So `--priority hotfix` integra (CI verde no head rebaseado sobre a main); "
-              "a fila descongela sozinha quando a main volta ao verde (D-216).")
+              + ("a fila descongela sozinha quando a main volta ao verde (D-216)." if thaws
+                 else "congelamento anterior a D-216: so sai com `queue resume`."))
     if not rows:
         print("Fila vazia.")
     for position, row in enumerate(rows, start=1):
