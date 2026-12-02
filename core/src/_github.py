@@ -538,6 +538,31 @@ _STATUS_STATE = {"success": ("completed", "success"), "failure": ("completed", "
                  "error": ("completed", "failure"), "pending": ("in_progress", None)}
 
 
+SIGNAL_CHECK_RUN = "check_run"
+SIGNAL_STATUS = "status"
+
+
+def _commit_signals(slug: str, sha: str) -> tuple[list[dict[str, Any]], str | None]:
+    """(check runs e status do commit, cada um com `kind`; erro da primeira leitura que falhou)."""
+    signals: list[dict[str, Any]] = []
+    first_error: str | None = None
+    for page in range(1, CHECK_RUN_PAGES + 1):
+        data, error = gh_api(f"repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}")
+        first_error = first_error or error
+        runs = (data or {}).get("check_runs") or []
+        signals += [{"name": r.get("name"), "status": r.get("status"), "conclusion": r.get("conclusion"),
+                     "kind": SIGNAL_CHECK_RUN} for r in runs]
+        if len(runs) < 100:
+            break
+    data, error = gh_api(f"repos/{slug}/commits/{sha}/status")
+    first_error = first_error or error
+    for status in (data or {}).get("statuses") or []:
+        state, conclusion = _STATUS_STATE.get(status.get("state"), ("in_progress", None))
+        signals.append({"name": status.get("context"), "status": state, "conclusion": conclusion,
+                        "kind": SIGNAL_STATUS})
+    return signals, first_error
+
+
 def gh_commit_check_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
     """Checks (jobs) e status do commit, no formato dos runs: nome, status, conclusao."""
     if _fixture() is not None:
@@ -545,18 +570,7 @@ def gh_commit_check_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
     slug = repo_slug(cwd)
     if not slug:
         return []
-    signals: list[dict[str, Any]] = []
-    for page in range(1, CHECK_RUN_PAGES + 1):
-        data, _error = gh_api(f"repos/{slug}/commits/{sha}/check-runs?per_page=100&page={page}")
-        runs = (data or {}).get("check_runs") or []
-        signals += [{"name": r.get("name"), "status": r.get("status"), "conclusion": r.get("conclusion")} for r in runs]
-        if len(runs) < 100:
-            break
-    data, _error = gh_api(f"repos/{slug}/commits/{sha}/status")
-    for status in (data or {}).get("statuses") or []:
-        state, conclusion = _STATUS_STATE.get(status.get("state"), ("in_progress", None))
-        signals.append({"name": status.get("context"), "status": state, "conclusion": conclusion})
-    return signals
+    return _commit_signals(slug, sha)[0]
 
 
 def gh_required_contexts(cwd: Path, base: str) -> list[str] | None:
@@ -653,16 +667,25 @@ def check_runs_endpoint(sha: str) -> str:
     return f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100"
 
 
-def gh_head_check_runs(cwd: Path, sha: str) -> list[dict[str, Any]]:
-    """Checks e status do commit `sha` - preso ao SHA, nao ao PR (D-214: CI como portao).
+def gh_head_check_runs(cwd: Path, sha: str) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """(check runs e status do commit `sha`, cada um com `kind`; erro) - preso ao SHA (D-214).
 
-    No uso real e o `gh_commit_check_runs` (D-216: paginado, com os status de
-    commit); falha de leitura vira lista vazia, e lista vazia nao prova nada.
+    A mesma leitura do `gh_commit_check_runs` (D-216: paginada), mas dizendo o
+    que e check run e o que e status de commit, e devolvendo None quando alguma
+    leitura falha: prova pela metade nao e prova.
     """
-    if _fixture() is not None:
-        data = _fixture().get(check_runs_endpoint(sha))
-        return list((data or {}).get("check_runs") or [])
-    return gh_commit_check_runs(cwd, sha)
+    fixture = _fixture()
+    if fixture is not None:
+        data = fixture.get(check_runs_endpoint(sha)) or {}
+        if data.get("error"):
+            return None, str(data["error"])
+        return ([{**run, "kind": SIGNAL_CHECK_RUN} for run in data.get("check_runs") or []]
+                + [{**status, "kind": SIGNAL_STATUS} for status in data.get("statuses") or []]), None
+    slug = repo_slug(cwd)
+    if not slug:
+        return None, "o remoto origin nao e do GitHub"
+    signals, error = _commit_signals(slug, sha)
+    return (None, error) if error else (signals, None)
 
 
 def gh_pr_close(cwd: Path, number: int, comment: str) -> None:
@@ -711,6 +734,8 @@ __all__ = [
     "gh_pr_body",
     "check_runs_endpoint",
     "gh_head_check_runs",
+    "SIGNAL_CHECK_RUN",
+    "SIGNAL_STATUS",
     "gh_pr_checks",
     "gh_pr_close",
     "gh_pr_comment",

@@ -174,7 +174,8 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
             "(o commit que toca o arquivo travado). Commit vazio ou merge some no rebase da fila e o lock-check do PR "
             "reprova. Refaca o commit da mudanca com a mensagem do `commit-message` (ela ja traz a marca)."
         )
-    gate, why_local = ci_gate(task, root, config, bool(getattr(args, "rerun_gate", False))) if cloud else (None, "")
+    force_local = bool(getattr(args, "rerun_gate", False) or getattr(args, "full_gate", False))
+    gate, why_local = ci_gate(task, root, config, force_local) if cloud else (None, "")
     if gate:
         print(f"Guia Fluxo: {gate}.", file=sys.stderr)
     else:

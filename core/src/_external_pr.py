@@ -10,10 +10,13 @@ diferencas, que moram aqui:
   num ship seguinte) o bloco do Guia entre marcadores;
 - a tabela Pedido -> Teste vem do corpo do PR quando a demanda nao tem uma;
 - com o CI verde no head auditado, o CI e o portao: o `ship` grava a mensagem
-  de squash sem rodar o portao local completo (`--rerun-gate` roda). "Verde" e
-  prova de que algo rodou: check runs do SHA exato, todas concluidas, nenhuma
-  vermelha e ao menos uma com sucesso. O merge continua exigindo CI verde no
-  head rebaseado (executor);
+  de squash sem rodar o portao local completo (`--rerun-gate`/`--full-gate`
+  rodam). "Verde" e prova de teste no SHA exato: com checks obrigatorios na
+  base, todos presentes e com sucesso; sem eles, so check runs (status de
+  commit, como deploy ou bot, nao provam teste), todas concluidas, nenhuma
+  vermelha nem pulada e ao menos uma com sucesso. O status da auditoria nunca
+  conta. Leitura que falha cai no portao local. O merge continua exigindo CI
+  verde no head rebaseado (executor);
 - a mensagem de squash e de um head (`pr.shippedHead`): commit novo da nuvem
   depois do ship pede outro ship antes do `queue add`.
 """
@@ -24,16 +27,17 @@ import re
 from pathlib import Path
 from typing import Any
 
-from _constants import DELIVERY_BASE_BRANCH_DEFAULT, STATUS_IN_QUEUE
+from _constants import DELIVERY_BASE_BRANCH_DEFAULT, ROOT, STATUS_IN_QUEUE
+from _delivery_facts import audit_workflow_context
 from _git_ops import git_output
-from _github import gh_head_check_runs, gh_pr_state
+from _github import SIGNAL_CHECK_RUN, gh_head_check_runs, gh_pr_state, gh_required_contexts
+from _scaffold import AUDIT_CONTEXT_DEFAULT
 from _merge_queue import find, load
 
 PR_SOURCE_CLOUD = "cloud"
 SHIP_BLOCK_START = "<!-- guia:ship -->"
 SHIP_BLOCK_END = "<!-- /guia:ship -->"
 _SHIP_BLOCK = re.compile(re.escape(SHIP_BLOCK_START) + r".*?" + re.escape(SHIP_BLOCK_END), re.DOTALL)
-_CELL_SPLIT = re.compile(r"(?<!\\)\|")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 # Conclusoes de check run que nao barram, mas tambem nao provam nada sozinhas.
 _NEUTRAL = frozenset({"skipped", "neutral"})
@@ -49,10 +53,24 @@ def _cells(line: str) -> list[str] | None:
     line = line.strip()
     if not line.startswith("|"):
         return None
-    inner = line[1:]
-    if inner.endswith("|") and not inner.endswith("\\|"):
-        inner = inner[:-1]
-    return [cell.strip().replace("\\|", "|") for cell in _CELL_SPLIT.split(inner)]
+    cells, buffer, index, inner = [], [], 0, line[1:]
+    while index < len(inner):
+        char = inner[index]
+        pair = inner[index:index + 2]
+        if pair in ("\\|", "\\\\"):  # `\|` e pipe escapado; `\\` e barra literal (o pipe depois separa)
+            buffer.append("|" if pair == "\\|" else pair)
+            index += 2
+            continue
+        if char == "|":
+            cells.append("".join(buffer))
+            buffer = []
+        else:
+            buffer.append(char)
+        index += 1
+    cells.append("".join(buffer))
+    if len(cells) > 1 and not cells[-1].strip():
+        cells.pop()  # o `|` que fecha a linha
+    return [cell.strip() for cell in cells]
 
 
 def _outside_fences(body: str) -> list[str]:
@@ -126,6 +144,11 @@ def is_cloud_pr(task: dict[str, Any]) -> bool:
     return (task.get("pr") or {}).get("source") == PR_SOURCE_CLOUD or legacy_cloud_item(task)
 
 
+# `pull`/`merge`/`checkout` no worktree rodam hooks do proprio branch (core.hooksPath relativo):
+# codigo nao auditado. `reset --hard` nao dispara hook.
+UPDATE_WITHOUT_HOOKS = "atualize o worktree sem rodar hook do PR: `git fetch origin` e `git reset --hard origin/<branch>`"
+
+
 def unaudited_head(task: dict[str, Any], head: str | None) -> str | None:
     """Por que o ship de um PR da nuvem nao pode rodar neste head (None = auditado e aprovado nele).
 
@@ -137,7 +160,7 @@ def unaudited_head(task: dict[str, Any], head: str | None) -> str | None:
         return None
     if audit.get("result") == "approved":
         return (f"a auditoria aprovada e do head {str(audit.get('auditedSha'))[:12]}, mas o HEAD e {str(head)[:12]}: "
-                "audite o head novo antes do ship (o portao executa o codigo do PR)")
+                f"audite o head novo antes do ship (o portao executa o codigo do PR) - {UPDATE_WITHOUT_HOOKS}")
     return "audite o head antes do ship: `guia audit --report ... --approve` (o portao executa o codigo do PR)"
 
 
@@ -172,18 +195,59 @@ def ci_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
     return True, f"{len(passed)} check(s) com sucesso" + (f", {skipped} pulado(s)/neutro(s)" if skipped else "")
 
 
-def proof_signals(runs: list[dict[str, Any]], config: dict[str, Any]) -> list[dict[str, Any]]:
-    """Os sinais que podem provar o commit: sem o status da auditoria (`delivery.audit.statusContext`).
+def proof_signals(runs: list[dict[str, Any]], config: dict[str, Any],
+                  extra: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Os sinais sem os contextos da auditoria: o configurado (`delivery.audit.statusContext`) e os `extra`.
 
     O workflow de auditoria so grava `success` quando o marcador aparece - ele
     sozinho "provaria" um commit em que nenhum teste rodou. A auditoria e
-    conferida a parte (aprovada no HEAD).
+    conferida a parte (aprovada no HEAD). Quem resolve os contextos padrao e o
+    `audit_contexts`.
     """
-    audit_context = ((config.get("delivery") or {}).get("audit") or {}).get("statusContext")
-    return [run for run in runs if not audit_context or run.get("name") != audit_context]
+    configured = ((config.get("delivery") or {}).get("audit") or {}).get("statusContext")
+    excluded = {name for name in (configured, *extra) if name}
+    return [run for run in runs if run.get("name") not in excluded]
 
 
-def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: bool) -> tuple[str | None, str]:
+def audit_contexts() -> tuple[str, ...]:
+    """Os nomes que o status da auditoria pode ter alem do configurado: o do workflow da BASE e o padrao.
+
+    Lido da arvore principal, nunca do worktree do PR: um PR que renomeasse o
+    contexto faria o status real da auditoria voltar a contar como prova.
+    """
+    return tuple(dict.fromkeys(name for name in (audit_workflow_context(ROOT), AUDIT_CONTEXT_DEFAULT) if name))
+
+
+def ci_proof(signals: list[dict[str, Any]], required: list[str] | None) -> tuple[bool, str]:
+    """(o CI provou TESTE no commit?, por que) - `signals` ja sem a auditoria.
+
+    Com checks obrigatorios na base: todos presentes e com sucesso (pulado nao
+    vale). Sem eles: so check runs contam (status de commit vem de deploy, bot,
+    qualquer conta com statuses:write), e nenhuma pode ter sido pulada.
+    """
+    names = {signal.get("name") for signal in signals}
+    required = [name for name in required or [] if name]
+    if required:
+        missing = [name for name in required if name not in names]
+        if missing:
+            return False, f"faltam checks obrigatorios: {', '.join(missing)}"
+        mandatory = [signal for signal in signals if signal.get("name") in required]
+        proved, detail = ci_verdict(mandatory)
+        not_run = [s.get("name") or "?" for s in mandatory if s.get("conclusion") in _NEUTRAL]
+        if proved and not_run:
+            return False, f"check obrigatorio pulado ou neutro: {', '.join(not_run)}"
+        return proved, (f"{detail}, obrigatorios da base" if proved else detail)
+    runs = [signal for signal in signals if signal.get("kind") == SIGNAL_CHECK_RUN]
+    proved, detail = ci_verdict(runs)
+    if not proved:
+        return False, detail
+    skipped = [r.get("name") or "?" for r in runs if r.get("conclusion") in _NEUTRAL]
+    if skipped:
+        return False, f"base sem checks obrigatorios e job pulado nao prova: {', '.join(skipped)}"
+    return True, f"{detail}; base sem checks obrigatorios, status de commit nao contam"
+
+
+def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], force_local: bool) -> tuple[str | None, str]:
     """(frase do portao, motivo): com o CI verde no head auditado, o CI e o portao.
 
     Frase None = o portao local roda; o motivo diz por que. Pressupoe o head
@@ -191,8 +255,8 @@ def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: boo
     head local e le as check runs desse SHA - nao as "do PR", que podem ser de
     outro head.
     """
-    if rerun:
-        return None, "--rerun-gate pediu o portao local"
+    if force_local:
+        return None, "--rerun-gate/--full-gate pediu o portao local"
     head = git_output(root, "rev-parse", "HEAD")
     number = (task.get("pr") or {}).get("number")
     try:
@@ -201,10 +265,15 @@ def ci_gate(task: dict[str, Any], root: Path, config: dict[str, Any], rerun: boo
         return None, f"sem ler o PR no GitHub ({reason})"
     if live != head:
         return None, f"o PR no GitHub esta em {str(live)[:12]}, nao no head local {str(head)[:12]}"
-    proved, detail = ci_verdict(proof_signals(gh_head_check_runs(root, head), config))
+    signals, error = gh_head_check_runs(root, head)
+    if signals is None:
+        return None, f"sem ler os checks do commit ({error})"
+    base = (config.get("delivery") or {}).get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
+    excluded = audit_contexts()
+    required = [name for name in gh_required_contexts(root, base) or [] if name not in excluded]
+    proved, detail = ci_proof(proof_signals(signals, config, excluded), required)
     if not proved:
         return None, f"o CI nao provou o commit {head[:12]} ({detail})"
-    base = (config.get("delivery") or {}).get("baseBranch") or DELIVERY_BASE_BRANCH_DEFAULT
     return (f"CI do PR verde no head auditado {head[:12]} ({detail}); portao local nao rodou - "
             f"o merge exige CI verde de novo no head rebaseado em {base} (`ship --rerun-gate` roda o local)"), ""
 
@@ -213,8 +282,11 @@ __all__ = [
     "PR_SOURCE_CLOUD",
     "SHIP_BLOCK_END",
     "SHIP_BLOCK_START",
+    "UPDATE_WITHOUT_HOOKS",
+    "audit_contexts",
     "build_cloud_pr_body",
     "ci_gate",
+    "ci_proof",
     "ci_verdict",
     "is_cloud_pr",
     "legacy_cloud_item",
