@@ -591,6 +591,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ship.add_argument("--no-changelog", help="Motivo de nao haver fragmento (mudanca so interna); vai para o PR.")
     p_ship.add_argument("--rerun-gate", action="store_true", help="Roda o portao mesmo se este tree ja passou (D-182).")
+    p_ship.add_argument("--full-gate", action="store_true",
+                        help="Portao em modo completo mesmo num re-ship de delta pequeno (D-215).")
     p_ship.set_defaults(func=cmd_ship)
 
     p_gate = sub.add_parser(

@@ -4,7 +4,8 @@ Todas as conferencias vem antes de qualquer efeito: se uma recusa, nada foi
 empurrado, nenhum PR foi aberto e o estado nao mudou. Depois: push, PR
 aberto ou atualizado (titulo = assunto do commit, corpo montado da demanda),
 mensagem de squash gravada em `.guia/queue/<ID>.msg` e status `Em PR`. O
-portao nao roda de novo num tree que ja passou por ele (D-182, `_gate`).
+portao nao roda de novo num tree que ja passou por ele (D-182, `_gate`) e,
+no re-ship de um delta pequeno, roda em modo delta (D-215, `_gate_delta`).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from _constants import (
     STATUS_IN_QUEUE,
 )
 from _gate import describe_pass, gate_commands, passed_entry, record_pass, run_gate
+from _gate_delta import describe_plan, gate_env, gate_plan, merge_base
 from _git_ops import current_branch, git_output
 from _github import gh_pr_upsert
 from _merge_queue import STATE_CONFLICT, find, load
@@ -70,19 +72,27 @@ def _refuse(message: str) -> None:
     raise SystemExit(f"ship recusado: {message}")
 
 
-def _check_gate(root: Path, commands: list[str], rerun: bool) -> None:
-    """O portao, menos o tree que ja passou por ele (D-182); passando, grava."""
+def _check_gate(root: Path, config: dict[str, Any], task: dict[str, Any], base: str, args: Any) -> None:
+    """O portao, menos o tree que ja passou por ele (D-182); passando, grava.
+
+    D-215: no re-ship de delta pequeno o portao roda em modo delta - o plano
+    vai ao projeto por `GUIA_GATE_MODE`/`GUIA_GATE_BASE` (`_gate_delta`).
+    """
+    commands = gate_commands(config)
     if not commands:
         print("Guia Fluxo: sem delivery.gate.full - portao NAO conferido pelo ship.", file=sys.stderr)
         return
-    entry = None if rerun else passed_entry(root, commands)
+    force_full = bool(getattr(args, "full_gate", False))
+    entry = None if getattr(args, "rerun_gate", False) else passed_entry(root, commands, full_only=force_full)
     if entry:
         print(f"Guia Fluxo: {describe_pass(entry)} - nao roda de novo (--rerun-gate forca).", file=sys.stderr)
         return
-    failure = run_gate(root, commands)
+    plan = gate_plan(root, config, task, base, force_full)
+    print(f"Guia Fluxo: {describe_plan(plan)}.", file=sys.stderr)
+    failure = run_gate(root, plan["commands"], gate_env(plan))
     if failure:
-        _refuse(failure)
-    record_pass(root, commands)
+        _refuse(f"[modo {plan['mode']}] {failure}")
+    record_pass(root, commands, task["id"], plan["mode"], merge_base(root, base))
 
 
 def _marks_that_survive_rebase(root: Path, base: str) -> set[str]:
@@ -139,7 +149,7 @@ def preflight(task: dict[str, Any], config: dict[str, Any], args: Any, cwd: Path
             "(o commit que toca o arquivo travado). Commit vazio ou merge some no rebase da fila e o lock-check do PR "
             "reprova. Refaca o commit da mudanca com a mensagem do `commit-message` (ela ja traz a marca)."
         )
-    _check_gate(root, gate_commands(config), bool(getattr(args, "rerun_gate", False)))
+    _check_gate(root, config, task, base, args)
     return {"root": root, "base": base, "branch": branch, "message": message, "delivery": delivery}
 
 
