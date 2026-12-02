@@ -231,11 +231,15 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _import(_args: argparse.Namespace) -> int:
+    from _cloud_audit import adopt_labeled
     from _cloud_import import NEXT_STEPS, import_labeled
 
     imported, warnings = import_labeled()
     for warning in warnings:
         print(f"aviso: {warning}")
+    # D-219: a auditoria aprovada que o dono comentou no head vivo vale como o `guia audit` local.
+    for note in adopt_labeled(read_json(PROCESS_FILE, {})):
+        print(note)
     print(f"Importados da nuvem: {', '.join(imported) or 'nenhum'}")
     if imported:
         # D-214: o PR fica na demanda (Em PR); a fila so recebe o que o queue add confere.

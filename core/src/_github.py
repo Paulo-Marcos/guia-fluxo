@@ -157,6 +157,29 @@ def gh_pr_comment(cwd: Path, number: int, body: str) -> None:
         raise SystemExit(f"gh recusou o comentario: {(result.stderr or result.stdout).strip()}")
 
 
+def gh_pr_comments(cwd: Path, number: int) -> list[dict[str, Any]]:
+    """Comentarios do PR com autor e associacao (D-219): `body`, `user{login,type}`, `author_association`.
+
+    Leitura que falha devolve o que ja leu ate ali: quem decide com isto so
+    adota o que encontra (comentario ausente = nada adotado, nunca o contrario).
+    """
+    if _fixture() is not None:
+        path = Path(os.environ[FIXTURE_ENV] + ".comments.json")
+        comments = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        return [c for c in comments if c.get("number") == number]
+    slug = repo_slug(cwd)
+    if not slug:
+        return []
+    comments: list[dict[str, Any]] = []
+    for page in range(1, 51):
+        data, _error = gh_api(f"repos/{slug}/issues/{number}/comments?per_page=100&page={page}")
+        batch = data if isinstance(data, list) else []
+        comments += batch
+        if len(batch) < 100:
+            break
+    return comments
+
+
 def _save_fixture_prs(prs: list[dict[str, Any]]) -> None:
     _fixture_prs_path().write_text(json.dumps(prs, ensure_ascii=False), encoding="utf-8")
 
@@ -695,6 +718,7 @@ __all__ = [
     "gh_pr_checks",
     "gh_pr_close",
     "gh_pr_comment",
+    "gh_pr_comments",
     "gh_pr_find",
     "gh_pr_merge",
     "gh_pr_merge_commit",

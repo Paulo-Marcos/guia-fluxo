@@ -31,6 +31,7 @@ from _audit import patch_id
 from _auto_finish import sweep_integrated, try_auto_finish
 from _chat_sync import pending_rename, rename_line
 from _clock import now_iso
+from _cloud_audit import adopt_labeled
 from _cloud_import import NEXT_STEPS, import_labeled
 from _constants import (
     DELIVERY_BASE_BRANCH_DEFAULT,
@@ -478,11 +479,15 @@ def _chat_rename(item: dict[str, Any]) -> None:
         print(rename_line(pending))
 
 
-def _import_cloud_prs() -> None:
-    """D-130/D-214: ao iniciar, grava os PRs da nuvem (rotulo guia:fila) nas demandas, em `Em PR`."""
+def _import_cloud_prs(config: dict[str, Any]) -> None:
+    """D-130/D-214: ao iniciar, grava os PRs da nuvem (rotulo guia:fila) nas demandas, em `Em PR`.
+
+    D-219: e adota a auditoria aprovada que o dono comentou no head vivo do PR.
+    """
     # Etapa acessoria: falha do gh aqui nao pode parar a integracao da fila.
     try:
         imported, warnings = import_labeled()
+        warnings += adopt_labeled(config)
     except SystemExit as reason:
         print(f"aviso: importacao da nuvem falhou ({reason}); a fila segue.")
         return
@@ -586,7 +591,7 @@ def run(config: dict[str, Any], once: bool = False) -> int:
     freeze_scope(queue_cfg)
     stale = float(queue_cfg.get("leaseStaleMinutes") or LEASE_STALE_MINUTES_DEFAULT)
     acquire_lease(stale)
-    _import_cloud_prs()
+    _import_cloud_prs(config)
     merged = 0
     tried: set[str] = set()
     try:
