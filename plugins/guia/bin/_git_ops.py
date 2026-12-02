@@ -13,6 +13,7 @@ module the only place that calls `subprocess.run([git, ...])`.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -209,10 +210,17 @@ def git_branch_exists(branch: str) -> bool:
         return False
 
 
-def git_worktree_add(branch: str, path: Path, start: str | None = None) -> None:
+# D-214: com `core.hooksPath` relativo, o git acha os hooks no worktree que esta criando - o
+# `worktree add` de uma branch de PR rodaria o `reference-transaction` trazido pelo PR.
+NO_HOOKS = ("-c", f"core.hooksPath={os.devnull}")
+
+
+def git_worktree_add(branch: str, path: Path, start: str | None = None, no_hooks: bool = False) -> None:
+    """`no_hooks`: o checkout e de codigo ainda nao auditado (branch de PR) - nenhum hook roda."""
     _ensure_git()
     subprocess.run(
-        git_command("worktree", "add", "-b", branch, str(path), *([start] if start else [])),
+        git_command(*(NO_HOOKS if no_hooks else ()), "worktree", "add", "-b", branch, str(path),
+                    *([start] if start else [])),
         cwd=ROOT,
         check=True,
     )
