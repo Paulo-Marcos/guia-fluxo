@@ -193,7 +193,7 @@ class CloudPrPathTests(unittest.TestCase):
     def _gate_ran(self) -> bool:
         return (self.main / ".guia" / "gate-passed.json").exists()
 
-    def test_unaudited_head_never_takes_the_ci_as_gate(self) -> None:
+    def test_ship_refuses_without_an_audit_on_the_head(self) -> None:
         self._ok("queue", "import")
         self._ok("worktree", "add", "D-001")
         result = self._run(self.worktree, "ship", "D-001", "--no-changelog", "x")

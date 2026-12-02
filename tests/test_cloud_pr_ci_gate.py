@@ -14,7 +14,7 @@ import json
 import shutil
 import unittest
 
-from cloud_pr_sandbox import CLOUD_BODY, GREEN, CloudPrSandbox, git
+from cloud_pr_sandbox import CLOUD_BODY, CloudPrSandbox, git
 from conftest_paths import ensure_core_importable
 
 @unittest.skipUnless(shutil.which("git"), "git nao disponivel")
@@ -31,7 +31,7 @@ class CloudShipNeedsTheAuditedHeadTests(CloudPrSandbox, unittest.TestCase):
     def test_an_audit_of_an_older_head_does_not_count(self) -> None:
         self.imported_and_audited()
         new_head = self.cloud_push("commit novo da nuvem\n")
-        self.label(CLOUD_BODY, new_head, {new_head: GREEN})
+        self.label(CLOUD_BODY, new_head)
         self.assertEqual(git(self.worktree, "pull", "-q", "--ff-only").returncode, 0)
         result = self.run_guia("ship", "D-001", "--no-changelog", "x", cwd=self.worktree)
         self.assertNotEqual(result.returncode, 0)
@@ -50,7 +50,7 @@ class NewCloudCommitAfterShipTests(CloudPrSandbox, unittest.TestCase):
         self.assertEqual(self.task()["pr"]["shippedHead"], self.cloud_head)
 
         new_head = self.cloud_push("commit novo da nuvem\n")
-        self.label(CLOUD_BODY, new_head, {new_head: GREEN})
+        self.label(CLOUD_BODY, new_head)
         self.assertEqual(git(self.worktree, "pull", "-q", "--ff-only").returncode, 0)
         self.audit()
         self.assertEqual(self.task()["pr"]["head"], new_head, "a auditoria grava o head do PR agora")

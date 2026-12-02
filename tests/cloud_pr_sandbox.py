@@ -2,8 +2,7 @@
 
 Um app com remoto bare, a "nuvem" (um clone que empurra a branch `d-001-*`),
 o motor copiado e o `gh` pelo fixture (`GUIA_GH_FIXTURE`): o PR #7 com rotulo
-`guia:fila`, seus checks por SHA (`repos/{owner}/{repo}/commits/<sha>/check-runs`)
-e o PR #8 de uma branch sem demanda.
+`guia:fila` e o PR #8 de uma branch sem demanda.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ CLOUD_BODY = """Demanda D-001, aberta pela nuvem.
 |---|---|
 | Mostrar a nota | `tests/test_nota.py`::"mostra a nota" |
 """
-GREEN = [{"name": "pytest", "status": "completed", "conclusion": "success"}]
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -69,7 +67,7 @@ class CloudPrSandbox:
         self.cloud_head = self.cloud_push("app da nuvem\n")
         self.fixture = self.base / "gh.json"
         self.worktree = self.base / "app-worktrees" / "d001"
-        self.label(CLOUD_BODY, self.cloud_head, {self.cloud_head: GREEN})
+        self.label(CLOUD_BODY, self.cloud_head)
         self.ok("feature", "Feito na nuvem")
 
     def tearDown(self) -> None:
@@ -85,25 +83,18 @@ class CloudPrSandbox:
             assert git(self.cloud, *args).returncode == 0, args
         return git(self.cloud, "rev-parse", "HEAD").stdout.strip()
 
-    def label(self, body: str, head: str, runs: dict[str, list[dict[str, Any]]]) -> None:
-        """O fixture do `gh`: o PR #7 no `head`, com o corpo e as check runs por SHA."""
+    def label(self, body: str, head: str) -> None:
+        """O fixture do `gh`: o PR #7 no `head`, com o corpo."""
         url = "https://example.invalid/pull/7"
         data: dict[str, Any] = {"__auth__": True, "__labeled__": [
             {"number": 7, "title": "feito na nuvem", "headRefName": BRANCH, "headRefOid": head, "url": url,
              "body": body},
             {"number": 8, "title": "sem demanda", "headRefName": "feature-solta", "headRefOid": "f" * 40},
         ]}
-        for sha, sha_runs in runs.items():
-            data[f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs?per_page=100"] = {"check_runs": sha_runs}
         self.fixture.write_text(json.dumps(data), encoding="utf-8")
         prs = self._prs() or [{"number": 7, "url": url, "headRef": BRANCH, "title": "feito na nuvem",
                                "state": "OPEN", "mergeState": "CLEAN", "checks": "pass", "body": body}]
         prs[0].update(head=head, patchIds={head: "p"})
-        self._prs_file().write_text(json.dumps(prs), encoding="utf-8")
-
-    def set_pr_head(self, head: str) -> None:
-        prs = self._prs()
-        prs[0]["head"] = head
         self._prs_file().write_text(json.dumps(prs), encoding="utf-8")
 
     def _prs_file(self) -> Path:
@@ -145,4 +136,4 @@ class CloudPrSandbox:
         self.audit()
 
 
-__all__ = ["BRANCH", "CLOUD_BODY", "GREEN", "CloudPrSandbox", "git"]
+__all__ = ["BRANCH", "CLOUD_BODY", "CloudPrSandbox", "git"]
