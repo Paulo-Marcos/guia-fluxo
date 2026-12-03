@@ -6,6 +6,18 @@ versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-03
+
+### Added
+- Re-ship enxuto: no re-ship de uma correcao pequena (mesma regua da reauditoria), o ship roda o portao do projeto em modo delta e entrega GUIA_GATE_MODE=delta|full, GUIA_GATE_BASE=<ultimo head com portao completo> e GUIA_GATE_REASON; delivery.gate.delta opcional; primeiro ship sempre completo, --full-gate forca; o CI do PR segue o juiz completo (D-215).
+
+### Changed
+- A fila so congela pelo check da main que importa: delivery.queue.freezeOn (padrao: obrigatorios da protecao; sem protecao, os runs do push - Dependabot Updates, agendados e manuais nao congelam mais; lista de nomes ou all). Congelada, o item --priority hotfix integra com CI verde no head rebaseado sobre a main, e a fila descongela sozinha quando a main volta ao verde; queue pause/resume seguem do dono (D-216).
+
+### Fixed
+- PR da nuvem segue um caminho so ate a fila: o `queue import` grava o PR na demanda como `Em PR` (nao mais na fila sem auditoria nem mensagem de squash), le a tabela Pedido -> Teste do corpo do PR, e nao mexe em demanda que ja passou do import nem sobrescreve o PR ja gravado; o `ship` de um PR da nuvem so roda com a auditoria aprovada no HEAD (o portao executa o codigo do PR), mantem o corpo e so acrescenta o bloco do Guia (portao e mensagem de squash); commit novo da nuvem depois do ship pede outro ship antes do `queue add`; o `worktree add` da branch de um PR e as atualizacoes recomendadas (`git -c core.hooksPath=NUL`) nao rodam hook git trazido pelo PR antes da auditoria; o `queue` mostra a auditoria gravada na demanda para o item que o import antigo deixou na fila (D-214).
+- A leitura da fila e do estado espera enquanto outro processo troca o arquivo no Windows (antes um queue add podia morrer com PermissionError); o log do executor destacado sai na hora, nao so no fim do processo; e a fila nao e gravada a cada integracao verde sem congelamento (D-225).
+
 ## [0.12.0] - 2026-11-01
 
 ### Added
