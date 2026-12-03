@@ -81,9 +81,9 @@ def _locked() -> Iterator[None]:
 
 
 def load() -> dict[str, Any]:
-    if not QUEUE_FILE.exists():
-        return _empty()
-    return {**_empty(), **json.loads(QUEUE_FILE.read_text(encoding="utf-8"))}
+    # D-225: a leitura tambem falha enquanto outro processo troca o arquivo.
+    text = _retry(lambda: QUEUE_FILE.read_text(encoding="utf-8") if QUEUE_FILE.exists() else None, "ler a fila")
+    return _empty() if text is None else {**_empty(), **json.loads(text)}
 
 
 def _save(data: dict[str, Any]) -> None:
